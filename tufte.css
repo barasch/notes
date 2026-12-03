@@ -300,8 +300,10 @@ a:focus {
     display: flex;
     gap: 45px;
     justify-content: space-between;
-    padding: 21px 0 16px;
-    width: 90%;
+    min-height: 61px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--rule);
+    width: 100%;
 }
 
 .site-wordmark,
@@ -424,7 +426,7 @@ p.publication-date {
     line-height: 1.45;
     margin: 0 0 2.75rem;
     padding: 1rem 0 0;
-    width: 90%;
+    width: 100%;
 }
 
 .footer-links {
@@ -736,9 +738,6 @@ label.margin-toggle:not(.sidenote-number) {
     }
 
     .site-header {
-        align-items: flex-start;
-        flex-direction: column;
-        gap: 13px;
         width: 100%;
     }
 
