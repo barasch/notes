@@ -37,7 +37,7 @@ test('slug and generated article preserve note anchors and reject pasted scripts
   const page=renderPublishedPage(note);
   assert.match(page,/label for="sn-a1" class="margin-toggle sidenote-number"/);
   assert.match(page,/input type="checkbox" id="sn-a1" class="margin-toggle"/);
-  assert.match(page,/span class="sidenote">Source: <a href="https:\/\/example.org\/paper">paper<\/a>/);
+  assert.match(page,/span class="sidenote" data-note-number="1">Source: <a href="https:\/\/example.org\/paper">paper<\/a>/);
   assert.match(page,/label for="mn-b2" class="margin-toggle"/);
   assert.doesNotMatch(page,/<script|href="javascript:/);
   assert.match(page,/&amp; Identity/);
@@ -99,7 +99,8 @@ test('pull-quote sources and supported embeds publish safely',()=>{
   assert.equal((page.match(/platform\.x\.com\/widgets\.js/g)||[]).length,1,'the X widget script is loaded once');
   assert.doesNotMatch(page,/onclick/);
   assert.match(page,/<iframe src="https:\/\/player\.example\.org\/video\/1"[^>]*allowfullscreen>/);
-  assert.match(page,/href="writer\.html">Writer<\/a>/);
+  assert.match(page,/href="index\.html">Notes<\/a>/);
+  assert.doesNotMatch(page,/href="writer\.html">Writer<\/a>/);
 });
 
 test('draft comparison ignores save metadata but detects authored changes',()=>{
@@ -196,4 +197,58 @@ test('large draft JSON is read from the Git blob when GitHub omits inline conten
     }
   }
   assert.equal((await new Fake('test').file('drafts/large.json','drafts')).text,'{"title":"Large draft"}');
+});
+
+test('verse passages preserve authored lines, arbitrary translation alignment, notes and formatting through publication',async()=>{
+  const {newVerse,blocksFromEditor,renumberVerse,validateDocument}=await import('../editor-core.js');
+  const note=newNote();note.title='Verse';note.slug='verse';note.version=2;
+  note.notes.ref={type:'sidenote',html:'<em>Source</em>'};
+  note.notes.prose={type:'sidenote',html:'A prose source'};
+  const block=newVerse('parallel');block.start=4;block.interval=5;
+  block.groups=[{source:['<font face="writer-smallcaps">A Line</font>','<em>δεύτερος</em><span data-note-id="ref"></span>',''],translation:['Un','Deux','Trois']},{source:['שלישי<sup>2</sup>'],translation:['Third<sub>x</sub>']}];
+  note.blocks=[{type:'p',html:'Claim<span data-note-id="prose"></span>'},block];
+  const body=document.createElement('div');body.innerHTML=note.blocks.map(b=>editorBlockHTML(b,note)).join('');
+  const verse=body.querySelector('.verse-block');renumberVerse(verse);
+  assert.deepEqual([...verse.querySelectorAll('[data-line-number]')].map(el=>el.dataset.lineNumber),['5']);
+  note.blocks=blocksFromEditor(body,note.notes);validateDocument(note);
+  assert.deepEqual(note.blocks[1].groups[0].source.map(line=>line.replace(/<br>/g,'')),['<span class="writer-smallcaps">A Line</span>','<em>δεύτερος</em><span class="editor-reference" data-note-id="ref" contenteditable="false">·</span>','']);
+  const html=renderPublishedPage(note);
+  assert.match(html,/class="writer-smallcaps">A Line/);assert.match(html,/שלישי<sup>2<\/sup>/);
+  assert.match(html,/href="#verse-note-ref">2<\/a>/);assert.match(html,/id="verse-note-ref">2 <em>Source<\/em>/);
+  assert.equal(cleanInline('<span style="color:red" onclick="x()">plain</span>',{}),'plain');
+});
+
+test('private moves use a pinned source blob and atomic move; changed source or occupied destination stops before writes',async()=>{
+  const {archivePath}=await import('../editor-core.js');
+  class Fake extends GitHub {
+    constructor(){super('test');this.writes=[];this.src={sha:'blob1',text:'{"id":"original","slug":"draft"}'};this.dest=null;}
+    async ref(){return {object:{sha:'head'}};}
+    async file(path,ref){assert.ok(['head','commit'].includes(ref));return path==='drafts/notes/draft.json'?this.src:ref==='commit'?{sha:'blob2',text:'{"id":"original","slug":"renamed"}'}:this.dest;}
+    async request(path,options={}){this.writes.push({path,...options});if(path==='/git/commits/head')return {tree:{sha:'base'}};if(path==='/git/trees')return {sha:'tree'};if(path==='/git/commits')return {sha:'commit'};if(path==='/git/refs/heads/main')return {};throw Error(path);}
+  }
+  const gh=new Fake(),from='drafts/notes/draft.json',to=archivePath('draft');
+  await assert.rejects(gh.moveSource(from,to,'stale'),/changed/);
+  assert.ok(!gh.writes.some(w=>w.method==='POST'||w.method==='PATCH'));
+  gh.dest={sha:'occupied',text:'{}'};await assert.rejects(gh.moveSource(from,to,'blob1'),/already in use/);
+  gh.dest=null;await gh.moveSource(from,to,'blob1');
+  const tree=gh.writes.find(w=>w.path==='/git/trees').body;
+  assert.deepEqual(tree.tree,[{path:from,mode:'100644',type:'blob',sha:null},{path:to,mode:'100644',type:'blob',sha:'blob1'}]);
+  assert.equal(gh.writes.at(-1).body.force,false);
+});
+
+test('unpublication verifies the exact edition and removes only the managed page and its index entry',async()=>{
+  const note=newNote();note.slug='private-renamed';note.publicSlug='public-address';note.publicationId='edition-1';note.remoteSha='source-blob';note.title='Edition';note.publicationDate='2026-01-01';
+  class Fake extends GitHub {
+    constructor(){super('test');this.writes=[];this.page={text:renderPublishedPage(note)};}
+    async ref(){return {object:{sha:'head'}};}
+    async file(path,ref){assert.equal(ref,'head');return path==='public-address.html'?this.page:{text:'<html><body><ul class="notes-list"><li data-note-slug="public-address"><a href="public-address.html">Edition</a></li><li data-note-slug="another">Other note</li></ul></body></html>'};}
+    async request(path,options={}){this.writes.push({path,...options});if(path==='/git/commits/head')return {tree:{sha:'base'}};if(path==='/git/trees')return {sha:'tree'};if(path==='/git/commits')return {sha:'commit'};if(path==='/git/refs/heads/main')return {};throw Error(path);}
+  }
+  const gh=new Fake();
+  await assert.rejects(gh.unpublish({...note,remoteSha:'different-source'}),/different edition/);
+  assert.ok(!gh.writes.some(w=>w.method==='POST'||w.method==='PATCH'));
+  await gh.unpublish(note);
+  const tree=gh.writes.find(w=>w.path==='/git/trees').body.tree;
+  assert.equal(tree.length,2);assert.equal(tree[1].path,'public-address.html');assert.equal(tree[1].sha,null);
+  assert.match(tree[0].content,/Other note/);assert.doesNotMatch(tree[0].content,/public-address/);
 });

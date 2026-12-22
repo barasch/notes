@@ -47,14 +47,14 @@ export class ScriptEditor {
     this.container=container;this.sceneRail=sceneRail;this.styleSelector=styleSelector;
     this.ownerDocument=container.ownerDocument;this.window=this.ownerDocument.defaultView;
     this.onChange=onChange;this.onSelection=onSelection;this.onDiagnostics=onDiagnostics;this.document=null;
-    try {this.view=localStorage.getItem('writer-script-view')==='pageless'?'pageless':'page';}
+    try {const saved=localStorage.getItem('writer-script-view');this.view=['pageless','single'].includes(saved)?saved:'page';}
     catch {this.view='page';}
     try {this.scenesVisible=localStorage.getItem('writer-script-scenes')!=='hidden';}
     catch {this.scenesVisible=true;}
     this.suggestion=null;this.renderTimer=null;this.sceneTimer=null;this.caret=null;
     this.focusMode=false;this.focusKey='';this.recenterOnRender=false;
     this.composing=false;this.layoutDirty=false;this.layoutSignature='';this.layoutWidth=0;this.selectionKey='';
-    this.characterEntries=[];
+    this.characterEntries=[];this.currentPage=1;this.layoutHeight=0;this.readingPage=false;
     this.diagnostics=new ScriptInputDiagnostics(this,{enabled:diagnosticsEnabled});
     container.addEventListener('input',event=>this.handleInput(event));
     container.addEventListener('beforeinput',event=>this.handleBeforeInput(event),true);
@@ -68,6 +68,10 @@ export class ScriptEditor {
     this.ownerDocument.addEventListener('selectionchange',this.selectionListener);
     this.resizeListener=()=>{this.updatePageScale();this.diagnostics.recordViewport('resize');this.onDiagnostics();};
     this.window.addEventListener('resize',this.resizeListener,{passive:true});
+    this.fitObserver=typeof this.window.ResizeObserver==='function'?new this.window.ResizeObserver(()=>this.updatePageScale()):null;
+    this.fitObserver?.observe(container);
+    this.singleViewportListener=()=>this.updatePageScale();
+    this.window.visualViewport?.addEventListener('resize',this.singleViewportListener,{passive:true});
     if(diagnosticsEnabled) {
       this.viewportListener=()=>{this.diagnostics.recordViewport('visual-viewport');this.onDiagnostics();};
       this.scrollListener=()=>{this.diagnostics.recordViewport('scroll');this.onDiagnostics();};
@@ -78,7 +82,7 @@ export class ScriptEditor {
   }
 
   load(document) {
-    this.document=validateScript(document);this.diagnostics.reset();this.diagnostics.record('document-load',{model:this.diagnostics.model()});this.render();this.diagnostics.recordViewport('load');this.onDiagnostics();
+    this.currentPage=1;this.caret=null;this.readingPage=false;this.document=validateScript(document);this.diagnostics.reset();this.diagnostics.record('document-load',{model:this.diagnostics.model()});this.render();this.diagnostics.recordViewport('load');this.onDiagnostics();
   }
 
   snapshot() { return this.document; }
@@ -99,11 +103,13 @@ export class ScriptEditor {
   restoreCaret(saved=this.caret) {
     if(!saved)return;
     const candidates=[...this.container.querySelectorAll(`[data-script-editable][data-block-id="${CSS.escape(saved.blockId)}"]`)];
-    const target=candidates.find(element=>{
+    const matching=candidates.filter(element=>{
       const start=Number(element.dataset.sourceStart||0),end=Number(element.dataset.sourceEnd??Number.MAX_SAFE_INTEGER);
       return saved.offset>=start&&saved.offset<=end;
-    })||candidates.at(-1);
+    });
+    const target=(this.view==='single'?matching.find(element=>Number(element.closest('.script-page')?.dataset.page)===this.currentPage):null)||matching[0]||candidates.at(-1);
     if(!target)return;
+    if(this.view==='single')this.showSinglePage(Number(target.closest('.script-page')?.dataset.page)||1);
     setCaret(target,saved.offset-Number(target.dataset.sourceStart||0));
   }
 
@@ -111,11 +117,12 @@ export class ScriptEditor {
     if(!this.document)return;
     this.diagnostics.record('render-start',{useStoredCaret,model:this.diagnostics.model()});
     clearTimeout(this.renderTimer);this.renderTimer=null;
-    const saved=useStoredCaret?this.caret:(this.captureCaret()||this.caret);
+    const saved=this.readingPage&&this.view==='single'?null:useStoredCaret?this.caret:(this.captureCaret()||this.caret);
     this.container.replaceChildren();
-    this.container.classList.toggle('script-page-view',this.view==='page');
-    this.container.classList.toggle('script-pageless-view',this.view!=='page');
-    if(this.view==='page')this.renderPages(); else this.renderPageless();
+    this.container.classList.toggle('script-page-view',this.view!=='pageless');
+    this.container.classList.toggle('script-single-view',this.view==='single');
+    this.container.classList.toggle('script-pageless-view',this.view==='pageless');
+    if(this.view!=='pageless')this.renderPages(); else this.renderPageless();
     this.renderScenes();this.characterEntries=this.document.blocks
       .filter(block=>block.type==='character')
       .map(block=>({id:block.id,name:characterIdentity(block.text)}))
@@ -174,12 +181,18 @@ export class ScriptEditor {
   }
 
   updatePageScale(force=false) {
-    if(this.view!=='page')return;
+    if(this.view==='pageless')return;
     const available=this.availableLayoutWidth();
-    if(!force&&Math.abs(available-this.layoutWidth)<1)return;
-    this.layoutWidth=available;
+    const header=this.ownerDocument.querySelector('#workspace .editor-toolbar');
+    const top=header&&header.getClientRects().length?header.getBoundingClientRect().height:0;
+    const visual=this.window.visualViewport?.height||this.window.innerHeight;
+    const keyboard=this.view==='single'&&this.activeElement()&&visual<this.window.innerHeight*.78;
+    const height=Math.max(100,(keyboard?this.window.innerHeight:visual)-top-12);
+    if(!force&&Math.abs(available-this.layoutWidth)<1&&(this.view!=='single'||Math.abs(height-this.layoutHeight)<1))return;
+    this.layoutWidth=available;this.layoutHeight=height;
     const pageWidth=SCRIPT_LAYOUT.pageWidth*4/3,pageHeight=SCRIPT_LAYOUT.pageHeight*4/3;
-    const scale=Math.min(1,Math.max(.1,available/pageWidth));
+    const scale=this.view==='single'?Math.min(available/pageWidth,height/pageHeight):Math.min(1,Math.max(.1,available/pageWidth));
+    if(this.view==='single')this.container.style.minHeight=`${height}px`;else this.container.style.minHeight='';
     for(const frame of this.container.querySelectorAll('.script-page-frame')) {
       frame.style.width=`${pageWidth*scale}px`;frame.style.height=`${pageHeight*scale}px`;
       const page=frame.querySelector('.script-page');if(page)page.style.transform=`scale(${scale})`;
@@ -253,19 +266,63 @@ export class ScriptEditor {
         }
       }
       frame.append(sheet);this.container.append(frame);
+      if(this.view==='single') {
+        for(const [direction,label] of [[-1,'Previous page'],[1,'Next page']]) {
+          const turn=this.ownerDocument.createElement('button');
+          turn.type='button';turn.className=`page-turn ${direction<0?'previous':'next'}`;turn.dataset.pageTurn=String(direction);
+          turn.setAttribute('aria-label',label);turn.title=label;
+          turn.textContent=direction<0?'‹':'›';
+          turn.disabled=direction<0?page.number===1:page.number===model.pages.length;
+          frame.append(turn);
+        }
+      }
     }
+    if(this.view==='single')this.showSinglePage(this.currentPage);
     this.updatePageScale(true);
+  }
+
+  showSinglePage(number) {
+    const frames=[...this.container.querySelectorAll('.script-page-frame')];
+    if(!frames.length)return;
+    this.currentPage=Math.max(1,Math.min(frames.length,number));
+    for(const [index,frame] of frames.entries()) {
+      frame.hidden=index+1!==this.currentPage;frame.inert=frame.hidden;
+    }
+  }
+
+  turnSinglePage(direction,{keyboard=false}={}) {
+    if(this.view!=='single'||this.composing)return false;
+    if(this.layoutDirty)this.reflowPageAfterInput();
+    const count=this.container.querySelectorAll('.script-page-frame').length;
+    const target=this.currentPage+direction;
+    if(target<1||target>count)return false;
+    this.readingPage=true;this.caret=null;this.closeSuggestions();
+    this.window.getSelection()?.removeAllRanges();
+    this.showSinglePage(target);
+    const frame=this.container.querySelector('.script-page-frame:not([hidden])');
+    const turn=frame?.querySelector(`[data-page-turn="${direction}"]`);
+    if(turn) {turn.classList.add('flash');this.window.setTimeout(()=>turn.classList.remove('flash'),240);}
+    if(keyboard) {
+      const field=frame?.querySelector('[data-script-editable]');
+      if(field){this.readingPage=false;setCaret(field,0);}
+      else {this.container.tabIndex=-1;this.container.focus();}
+    } else {this.container.tabIndex=-1;this.container.focus({preventScroll:true});}
+    return true;
   }
 
   renderScenes() {
     if(!this.sceneRail)return;
     this.sceneRail.hidden=!this.scenesVisible;
+    const scroll=this.sceneRail.scrollTop;
+    const focused=this.ownerDocument.activeElement?.dataset.sceneId;
     this.sceneRail.replaceChildren();
     const heading=this.ownerDocument.createElement('p');heading.className='scene-list-heading';heading.textContent='Scenes';this.sceneRail.append(heading);
     for(const scene of deriveScenes(this.document.blocks)) {
       const button=this.ownerDocument.createElement('button');button.type='button';button.dataset.sceneId=scene.id;
-      button.innerHTML=`<span>${scene.ordinal}</span> ${scene.text}`;this.sceneRail.append(button);
+      const ordinal=this.ownerDocument.createElement('span');ordinal.textContent=scene.ordinal;button.append(ordinal,this.ownerDocument.createTextNode(' '+scene.text));this.sceneRail.append(button);
     }
+    if(focused)this.sceneRail.querySelector(`[data-scene-id="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
+    this.sceneRail.scrollTop=scroll;
   }
 
   updateBlockFromElement(field) {
@@ -323,7 +380,7 @@ export class ScriptEditor {
       if(this.view==='pageless')this.refreshGeneratedCues();
     } else if(this.suggestion)this.closeSuggestions();
     if(block.type==='scene')this.scheduleSceneRefresh();
-    if(this.view==='page')this.schedulePageReflow();
+    if(this.view!=='pageless')this.schedulePageReflow();
   }
 
   scheduleSceneRefresh() {
@@ -339,14 +396,14 @@ export class ScriptEditor {
 
   reflowPageAfterInput() {
     this.renderTimer=null;
-    if(!this.layoutDirty||this.view!=='page'||this.composing)return;
+    if(!this.layoutDirty||this.view==='pageless'||this.composing)return;
     const model=paginateScript(this.document,{includeEmpty:true}),signature=this.pageLayoutSignature(model);
     if(signature===this.layoutSignature) {this.lastPageModel=model;this.layoutDirty=false;return;}
     const field=this.activeElement(),before=field?.getBoundingClientRect?.();
     this.caret=this.captureCaret(field)||this.caret;this.render(true);
     const after=this.activeElement()?.getBoundingClientRect?.();
     const delta=before&&after?after.top-before.top:0;
-    if(Number.isFinite(delta)&&Math.abs(delta)>1&&typeof this.window.scrollBy==='function') {
+    if(this.view==='page'&&Number.isFinite(delta)&&Math.abs(delta)>1&&typeof this.window.scrollBy==='function') {
       try {this.window.scrollBy(0,delta);} catch { /* Some embedded browsers do not expose scrolling. */ }
     }
   }
@@ -406,10 +463,11 @@ export class ScriptEditor {
     }
     if(!target)return false;
     const localOffset=this.targetVerticalOffset(target,direction,column);
+    if(this.view==='single')this.showSinglePage(Number(target.closest('.script-page')?.dataset.page)||1);
     setCaret(target,localOffset);
     this.caret={blockId:targetBlock.id,offset:Number(target.dataset.sourceStart||0)+localOffset};
     this.updateFocusUnit(target,{recenter:this.focusMode&&this.view==='pageless'});
-    if(!this.focusMode||this.view!=='pageless')target.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    if(this.view!=='single'&&(!this.focusMode||this.view!=='pageless'))target.scrollIntoView?.({block:'nearest',inline:'nearest'});
     return true;
   }
 
@@ -558,6 +616,9 @@ export class ScriptEditor {
   }
 
   handleKeydown(event) {
+    if(this.view==='single'&&!event.isComposing&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&['PageUp','PageDown'].includes(event.key)) {
+      event.preventDefault();this.turnSinglePage(event.key==='PageUp'?-1:1,{keyboard:true});return;
+    }
     this.diagnostics.recordEvent(event,'dispatch');this.onDiagnostics();
     const field=event.target.closest('[data-script-editable]');if(!field)return;
     if(this.suggestion&&this.handleSuggestionKey(event,field))return;
@@ -629,18 +690,21 @@ export class ScriptEditor {
   closeSuggestions() {this.suggestion?.list.remove();this.suggestion=null;}
 
   handleClick(event) {
+    const turn=event.target.closest('[data-page-turn]');
+    if(turn){this.turnSinglePage(Number(turn.dataset.pageTurn));return;}
     this.diagnostics.recordEvent(event,'dispatch');this.onDiagnostics();
     const suggestion=event.target.closest('.script-suggestions button');
     if(suggestion){const field=this.suggestion?.field;if(field)this.acceptSuggestion(field,suggestion.dataset.value);return;}
     const scene=event.target.closest('[data-scene-id]');
-    if(scene){const field=this.container.querySelector(`[data-script-editable][data-block-id="${CSS.escape(scene.dataset.sceneId)}"]`);field?.scrollIntoView({block:'center'});field?.focus();}
+    if(scene){const field=this.container.querySelector(`[data-script-editable][data-block-id="${CSS.escape(scene.dataset.sceneId)}"]`);if(field){if(this.view==='single'){this.showSinglePage(Number(field.closest('.script-page')?.dataset.page)||1);setCaret(field,0);}else{field.scrollIntoView({block:'center'});field.focus();}}}
     const field=event.target.closest('[data-script-editable]');
-    if(field)this.updateFocusUnit(field,{recenter:true});
+    if(field){this.readingPage=false;this.updateFocusUnit(field,{recenter:true});}
   }
 
   selectionChanged() {
     this.diagnostics.recordSelection();this.onDiagnostics();
-    const field=this.activeElement();if(!field||!this.container.contains(field))return;
+    const field=this.activeElement();if(!field||!this.container.contains(field)||field.closest('[hidden]'))return;
+    this.readingPage=false;
     const block=this.block(field.dataset.blockId);if(!block)return;
     const key=`${field.dataset.blockId}:${field.dataset.sourceStart||0}`;
     const selectionKey=`${key}:${block.type}`;if(selectionKey===this.selectionKey)return;
@@ -733,13 +797,16 @@ export class ScriptEditor {
   }
 
   setView(view) {
-    if(!['page','pageless'].includes(view)||this.view===view)return;
+    if(!['page','single','pageless'].includes(view)||this.view===view)return;
     this.diagnostics.record('view-change',{from:this.view,to:view});this.onDiagnostics();
-    this.caret=this.captureCaret();this.view=view;try{localStorage.setItem('writer-script-view',view);}catch{}this.render(true);
+    const active=this.activeElement();
+    this.caret=this.captureCaret()||(this.view==='single'?this.captureCaret(this.container.querySelector('.script-page-frame:not([hidden]) [data-script-editable]')):null);
+    if(this.caret&&this.view==='single'&&!active)this.caret.offset=Number(this.container.querySelector('.script-page-frame:not([hidden]) [data-script-editable]')?.dataset.sourceStart||0);
+    this.readingPage=false;this.container.style.minHeight='';this.view=view;try{localStorage.setItem('writer-script-view',view);}catch{}this.render(true);
   }
 
   setScenesVisible(visible) {
-    this.scenesVisible=Boolean(visible);try{localStorage.setItem('writer-script-scenes',this.scenesVisible?'shown':'hidden');}catch{}this.renderScenes();return this.scenesVisible;
+    this.scenesVisible=Boolean(visible);try{localStorage.setItem('writer-script-scenes',this.scenesVisible?'shown':'hidden');}catch{}this.renderScenes();this.updatePageScale(true);return this.scenesVisible;
   }
 
   toggleScenes() {
@@ -753,5 +820,6 @@ export class ScriptEditor {
     clearTimeout(this.renderTimer);clearTimeout(this.sceneTimer);
     this.ownerDocument.removeEventListener('selectionchange',this.selectionListener);
     this.window.removeEventListener('resize',this.resizeListener);
+    this.fitObserver?.disconnect();this.window.visualViewport?.removeEventListener('resize',this.singleViewportListener);
   }
 }

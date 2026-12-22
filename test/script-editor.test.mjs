@@ -473,3 +473,23 @@ test('Enter recenters the newly active element in Pageless focus',()=>{
   assert.equal(document.querySelector('.script-block.focus-active').dataset.blockId,script.blocks[1].id);
   dom.window.close();
 });
+
+test('Single Page renders existing model, turns pages and reveals a scene on its page',()=>{
+  const dom=environment('single');
+  const container=document.querySelector('#editor'),rail=document.querySelector('#scenes');
+  const script=newScript();script.blocks=[newScriptBlock('scene','INT. ONE'),newScriptBlock('action','Long description '.repeat(300)),newScriptBlock('scene','EXT. TWO'),newScriptBlock('action','Another scene.')];
+  const editor=new ScriptEditor({container,sceneRail:rail,styleSelector:document.querySelector('#styles')});
+  editor.load(script);
+  assert.ok(container.querySelectorAll('.script-page-frame').length>1);
+  assert.equal(container.querySelectorAll('.script-page-frame:not([hidden])').length,1);
+  const model=JSON.stringify(editor.pageModel());
+  assert.ok(editor.turnSinglePage(1));assert.equal(editor.currentPage,2);
+  assert.equal(container.querySelector('.script-page-frame:not([hidden]) .script-page').dataset.page,'2');
+  assert.equal(JSON.stringify(editor.pageModel()),model);
+  const scene=rail.querySelector(`[data-scene-id="${script.blocks[2].id}"]`);
+  scene.click();
+  const scenePage=container.querySelector(`[data-block-id="${script.blocks[2].id}"]`).closest('.script-page').dataset.page;
+  assert.equal(editor.currentPage,Number(scenePage));
+  editor.setView('page');assert.equal(container.querySelectorAll('.script-page-frame[hidden]').length,0);
+  editor.destroy();dom.window.close();
+});

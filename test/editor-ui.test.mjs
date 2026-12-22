@@ -118,7 +118,7 @@ test('setup, encrypted local autosave, and reload require a passphrase without w
   assert.equal(document.querySelectorAll('#insertMenu [data-insert]').length,7);
   assert.deepEqual(
     [...document.querySelectorAll('#commandMenu [data-command]')].map(button=>button.dataset.command),
-    ['replace-token','lock','drafts','save','save-as','revert','publish','dual','scenes','export-menu','insert-menu','focus'],
+    ['replace-token','lock','drafts','save','save-as','revert','publish','dual','scenes','export-menu','format-menu','insert-menu','focus'],
   );
   assert.equal(document.querySelector('#workspace .site-wordmark span').textContent,'Writer');
   assert.equal(document.getElementById('workspaceWordmark').getAttribute('aria-label'),'All drafts');
@@ -477,7 +477,7 @@ test('New Script uses private script storage and exposes screenplay controls wit
   assert.equal(document.querySelector('[data-script-view=page]').classList.contains('selected'),true);
   assert.equal(document.querySelector('[data-script-view=pageless]').classList.contains('selected'),false);
   assert.deepEqual([...document.querySelectorAll('button[data-theme]')].map(button=>button.textContent),['Light','System','Dark']);
-  assert.deepEqual([...document.querySelectorAll('[data-script-view]')].map(button=>button.textContent),['Page view','Pageless']);
+  assert.deepEqual([...document.querySelectorAll('[data-script-view]')].map(button=>button.textContent),['Page view','Single Page','Pageless']);
   assert.deepEqual([...document.querySelectorAll('#styleMenu [data-style]')].map(option=>option.dataset.style),['act','scene','action','character','parenthetical','dialogue','transition']);
 
   document.getElementById('menuButton').click();document.querySelector('[data-script-view=pageless]').click();
@@ -541,7 +541,7 @@ test('New Script uses private script storage and exposes screenplay controls wit
   assert.doesNotMatch(editorCSS,/selected::before/);
   assert.match(editorCSS,/\.appearance-options button\.selected \{[^}]*background:[^}]*color:/);
   assert.match(editorCSS,/\.theme-options \{[^}]*repeat\(3,[^}]*\}/);
-  assert.match(editorCSS,/\.view-options \{[^}]*repeat\(2,[^}]*\}/);
+  assert.match(editorCSS,/\.view-options \{[^}]*repeat\(3,[^}]*\}/);
   assert.match(editorCSS,/\.editor-app\.focus-mode \.floating-tools:hover \.style-menu-holder[^}]*opacity: 1/);
   assert.match(editorCSS,/\.style-menu \{[^}]*position: absolute;[^}]*bottom: calc\(100% \+ 10px\)/);
   assert.match(editorCSS,/\.editor-app\.focus-mode \.edit-title[^}]*display: none/);

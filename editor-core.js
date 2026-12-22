@@ -78,6 +78,7 @@ export function sameDraftContent(left, right) {
     slug:value?.slug,
     title:value?.title,
     subtitle:value?.subtitle,
+    publicSlug:value?.publicSlug||'',
     publicationDate:value?.publicationDate,
     blocks:value?.blocks,
     notes:value?.notes,
@@ -96,16 +97,19 @@ export function newNote() {
 }
 
 export function validateNote(value) {
-  if (!value || value.version !== 1 || (value.kind && value.kind !== 'note')
+  if (!value || ![1,2].includes(value.version) || (value.kind && value.kind !== 'note')
     || !Array.isArray(value.blocks) || !value.notes || !value.objects) {
     throw new Error('This draft uses a format the editor cannot read. No changes were made.');
   }
   if (typeof value.id !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(value.id)
     || (value.slug && !/^[a-z0-9-]{1,90}$/.test(value.slug))
+     || (value.publicSlug && !/^[a-z0-9-]{1,90}$/.test(value.publicSlug))
     || Object.keys(value.notes).some(id=>!/^[a-zA-Z0-9-]{1,80}$/.test(id))
     || Object.keys(value.objects).some(id=>!/^[a-zA-Z0-9-]{1,80}$/.test(id))) {
     throw new Error('This draft has an invalid address or reference. No changes were made.');
   }
+  if(value.publicationId&&!/^[a-zA-Z0-9-]{1,80}$/.test(value.publicationId))throw new Error('Invalid publication identifier.');
+  if(value.blocks.some(block=>block.type==='verse'&&!validVerse(block)))throw new Error('This draft contains invalid verse.');
   value.kind='note';
   return value;
 }
@@ -122,7 +126,7 @@ export function draftPath(valueOrKind,slug) {
 
 // The same narrow HTML vocabulary is used for live editing, local recovery, and publication.
 // In particular, pasted markup can never introduce scripts or new image URLs.
-export function cleanInline(html, notes, {published = false, allowNotes = true} = {}) {
+export function cleanInline(html, notes, {published = false, allowNotes = true, noteNumbers = null} = {}) {
   const template = document.createElement('template');
   template.innerHTML = String(html || '');
   const isBlock = node => node.nodeType === 1 && /^(DIV|P)$/.test(node.tagName);
@@ -142,11 +146,12 @@ export function cleanInline(html, notes, {published = false, allowNotes = true} 
       if (!note || !/^[a-zA-Z0-9-]{1,80}$/.test(id)) return '';
       if (!published) return `<span class="editor-reference" data-note-id="${id}" contenteditable="false">${note.type === 'margin' ? '⊕' : '·'}</span>`;
       const prefix = note.type === 'margin' ? 'mn' : 'sn';
+      const numeric=note.type==='sidenote'&&noteNumbers?.has(id)?` data-note-number="${noteNumbers.get(id)}"`:'';
       const noteId = `${prefix}-${id}`;
       const label = note.type === 'margin'
         ? `<label for="${noteId}" class="margin-toggle">&#8853;</label>`
-        : `<label for="${noteId}" class="margin-toggle sidenote-number"></label>`;
-      return `${label}<input type="checkbox" id="${noteId}" class="margin-toggle"/><span class="${note.type === 'margin' ? 'marginnote' : 'sidenote'}">${cleanInline(note.html, notes, {allowNotes:false})}</span>`;
+        : `<label for="${noteId}" class="margin-toggle sidenote-number"${numeric}></label>`;
+      return `${label}<input type="checkbox" id="${noteId}" class="margin-toggle"/><span class="${note.type === 'margin' ? 'marginnote' : 'sidenote'}"${numeric}>${cleanInline(note.html, notes, {allowNotes:false})}</span>`;
     }
     if (tag === 'span' && allowNotes && node.hasAttribute('data-note-tail')) {
       // Older drafts placed text after a reference inside another editing host.
@@ -155,6 +160,10 @@ export function cleanInline(html, notes, {published = false, allowNotes = true} 
     }
     const inner = walkChildren([...node.childNodes]);
     if (tag === 'br') return '<br>';
+    if (tag === 'span' || tag === 'font') {
+      const caps = ['writer-smallcaps','writer-normalcaps'].find(cls => node.classList.contains(cls) || node.getAttribute('face')===cls || node.style?.fontFamily?.replace(/["']/g,'')===cls);
+      if(caps) return `<span class="${caps}">${inner}</span>`;
+    }
     if (tag === 'b' || tag === 'strong') return `<strong>${inner}</strong>`;
     if (tag === 'i' || tag === 'em') return `<em>${inner}</em>`;
     if (tag === 'u') return `<u>${inner}</u>`;
@@ -176,6 +185,9 @@ export function blocksFromEditor(editor, notes) {
       return;
     }
     if (node.nodeType !== 1) return;
+    if (node.hasAttribute('data-verse-id')) {
+      blocks.push(verseFromEditor(node,notes));return;
+    }
     if (node.hasAttribute('data-object-id')) {
       blocks.push({type:'object',id:node.getAttribute('data-object-id')});
       return;
@@ -250,6 +262,79 @@ export function normalizeEmbedCode(value, {fullwidth=false}={}) {
   return {type:'embed',provider:'iframe',src,title:String(iframe.getAttribute('title')||'Embedded media').slice(0,300),allow,allowFullscreen:iframe.hasAttribute('allowfullscreen'),aspectRatio,fullwidth:Boolean(fullwidth)};
 }
 
+// A passage is an independently editable pair of line streams. Blank authored
+// lines are retained; display wraps are never persisted as lines.
+export function newVerse(mode='single',html='') {
+  return {type:'verse',id:crypto.randomUUID(),mode,start:1,interval:1,groups:[{source:[html],translation:['']}]};
+}
+function lineHTML(line,notes,options={}) {
+  return cleanInline(String(line||''),notes,options);
+}
+function validVerse(block) {
+  return block && /^[a-zA-Z0-9-]{1,80}$/.test(block.id||'') &&
+    ['single','parallel'].includes(block.mode) && Number.isSafeInteger(block.start) && block.start>=1 &&
+    [1,5].includes(block.interval) && Array.isArray(block.groups) && block.groups.length>0 &&
+    block.groups.every(group=>['source','translation'].every(side=>Array.isArray(group[side]) && group[side].length>0 && group[side].every(line=>typeof line==='string')));
+}
+export function renumberVerse(element) {
+  let number=Number(element.dataset.verseStart)||1;
+  const interval=Number(element.dataset.verseInterval)||1;
+  for(const line of element.querySelectorAll('.verse-source .verse-line')) {
+    delete line.dataset.lineNumber;
+    if(!line.textContent.replace(/\u200b/g,'').trim()&&!line.querySelector('[data-note-id]'))continue;
+    if(interval===1||number%interval===0)line.dataset.lineNumber=String(number);
+    number++;
+  }
+}
+export function verseFromEditor(element,notes) {
+  const groups=[...element.querySelectorAll(':scope > .verse-passage')].map(group=>{
+    const lane=side=>{
+      const field=group.querySelector(`[data-verse-side="${side}"]`);
+      if(!field)return [''];
+      const lines=[...field.children].filter(child=>child.classList.contains('verse-line'));
+      return lines.length?lines.map(line=>cleanInline(line.innerHTML,notes)):[''];
+    };
+    return {source:lane('source'),translation:lane('translation')};
+  });
+  return {type:'verse',id:element.dataset.verseId,mode:element.dataset.verseMode==='parallel'?'parallel':'single',
+    start:Math.max(1,Number(element.dataset.verseStart)||1),interval:Number(element.dataset.verseInterval)===5?5:1,groups:groups.length?groups:[{source:[''],translation:['']}]};
+}
+export function versePassageHTML(group,mode,notes,{published=false,number=()=>'',noteNumbers=new Map(),annotations=[]}={}) {
+  const lane=side=>{
+    const lines=(group[side]||['']).map(line=>{
+      let html=lineHTML(line,notes);
+      const template=document.createElement('template');template.innerHTML=html;
+      const nonempty=template.content.textContent.replace(/\u200b/g,'').trim()||template.content.querySelector('[data-note-id]');
+      const numeral=side==='source'&&nonempty?number():'';
+      if(published) {
+        for(const marker of template.content.querySelectorAll('[data-note-id]')) {
+          const id=marker.dataset.noteId,data=notes[id];if(!data)continue;
+          const ref=document.createElement('a');ref.className='verse-note-marker';ref.href=`#verse-note-${id}`;
+          ref.textContent=data.type==='margin'?'⊕':String(noteNumbers.get(id)||'·');
+          // Numbering is shared with prose. Advance the public CSS counter for verse sidenotes.
+          if(data.type!=='margin')ref.classList.add('verse-sidenote-number');
+          marker.replaceWith(ref);
+          annotations.push({id,data});
+        }
+        html=template.innerHTML.replace(/\u200b/g,'');
+      }
+      return `<div class="verse-line"${numeral?` data-line-number="${numeral}"`:''} dir="auto">${html||'<br>'}</div>`;
+    }).join('');
+    return `<div class="verse-lane verse-${side}" data-verse-side="${side}"${published?'':' contenteditable="true" role="textbox" aria-multiline="true" aria-label="'+(side==='source'?'Verse':'Translation')+'"'}>${lines}</div>`;
+  };
+  return `<div class="verse-passage">${lane('source')}${mode==='parallel'?lane('translation'):''}</div>`;
+}
+function verseHTML(block,doc,published=false,noteNumbers=new Map()) {
+  if(!validVerse(block))throw new Error('Invalid verse block.');
+  let n=block.start;
+  const number=()=>{const value=n++;return block.interval===1||value%block.interval===0?value:'';};
+  const annotations=[];
+  const parts=block.groups.map(group=>versePassageHTML(group,block.mode,doc.notes,{published,number,noteNumbers,annotations})).join('');
+  const attrs=`data-verse-id="${block.id}" data-verse-mode="${block.mode}" data-verse-start="${block.start}" data-verse-interval="${block.interval}"`;
+  const refs=published&&annotations.length?`<div class="verse-annotations">${annotations.map(({id,data})=>`<aside id="verse-note-${id}">${data.type==='margin'?'⊕':noteNumbers.get(id)||'·'} ${cleanInline(data.html,doc.notes,{published:true,allowNotes:false})}</aside>`).join('')}</div>`:'';
+  return `<div class="verse-block" ${attrs}${published?'':' contenteditable="false"'}>${published?`<div class="verse-passages">${parts}</div>`:parts}${refs}</div>`;
+}
+
 function quoteSourceHTML(object) {
   const source=String(object.source||'').trim(),url=safeURL(object.sourceUrl);
   if(!source&&!url) return '';
@@ -262,6 +347,7 @@ function quoteTextHTML(value) {
 }
 
 export function editorBlockHTML(block, doc) {
+  if(block.type==='verse')return verseHTML(block,doc);
   if (block.type === 'object') {
     const object = doc.objects[block.id];
     if (!object) return '';
@@ -303,17 +389,25 @@ export function tableHTML(object) {
   return `<table class="note-table">${object.caption ? `<caption>${escapeHTML(object.caption)}</caption>` : ''}<thead>${header}</thead><tbody>${data}</tbody></table>`;
 }
 
+export function publicSlug(note) {return note.publicSlug||note.slug;}
+export function archivePath(slug){return `published/notes/${slug}.json`;}
+export function ownsPublishedPage(file,note,{edition=false}={}) {
+  return Boolean(file?.text.includes(`<meta name="notes-editor-id" content="${escapeHTML(note.id)}"/>`) &&
+    (!edition||(note.publicationId&&note.remoteSha&&file.text.includes(`<meta name="notes-editor-publication" content="${escapeHTML(note.publicationId)}"/>`)&&file.text.includes(`<meta name="notes-editor-source" content="${escapeHTML(note.remoteSha)}"/>`))));
+}
+
 export function imagePath(note, id, object) {
   const subtype = object.data.match(/^data:image\/(png|jpeg|gif|webp);base64,/i)?.[1]?.toLowerCase();
   if (!subtype) throw new Error('Unsupported image format. Use PNG, JPEG, GIF, or WebP.');
-  return `img/${note.slug}/${id}.${subtype === 'jpeg' ? 'jpg' : subtype}`;
+  return `img/${publicSlug(note)}/${id}.${subtype === 'jpeg' ? 'jpg' : subtype}`;
 }
 
 function imageCaptionHTML(object,{published=false}={}) {
   return cleanInline(object.captionHTML ?? escapeHTML(object.caption||''),{},{published,allowNotes:false});
 }
 
-export function publishedBlockHTML(block, doc) {
+export function publishedBlockHTML(block, doc,noteNumbers=new Map()) {
+  if(block.type==='verse')return verseHTML(block,doc,true,noteNumbers);
   if (block.type === 'object') {
     const object = doc.objects[block.id];
     if (!object) return '';
@@ -343,16 +437,27 @@ export function publishedBlockHTML(block, doc) {
     return `<blockquote class="pullquote"><p>${quoteTextHTML(object.text)}</p>${quoteSourceHTML(object)}</blockquote>`;
   }
   const tag = ['p','h2','h3'].includes(block.type) ? block.type : 'p';
-  return `<${tag}>${cleanInline(block.html,doc.notes,{published:true})}</${tag}>`;
+  return `<${tag}>${cleanInline(block.html,doc.notes,{published:true,noteNumbers})}</${tag}>`;
 }
 
 export function renderPublishedPage(doc) {
   validateNote(doc);
   if (!doc.slug || !doc.title.trim()) throw new Error('Add a title and save a draft before publishing.');
+  const noteNumbers=new Map();let nextNumber=0;
+  for(const block of doc.blocks) {
+    const strings=block.type==='verse'?block.groups.flatMap(group=>[...group.source,...(block.mode==='parallel'?group.translation:[])]):[block.html||''];
+    for(const text of strings) {
+      const template=document.createElement('template');template.innerHTML=text;
+      for(const marker of template.content.querySelectorAll('[data-note-id]')) {
+        const id=marker.dataset.noteId;
+        if(doc.notes[id]?.type!=='margin'&&doc.notes[id]&&!noteNumbers.has(id))noteNumbers.set(id,++nextNumber);
+      }
+    }
+  }
   const sections = ['<section>'];
   for (const block of doc.blocks) {
     if (block.type === 'h2') sections.push('</section>','<section>');
-    sections.push(publishedBlockHTML(block,doc));
+    sections.push(publishedBlockHTML(block,doc,noteNumbers));
   }
   sections.push('</section>');
   const title = escapeHTML(doc.title.trim());
@@ -360,7 +465,7 @@ export function renderPublishedPage(doc) {
   const date = doc.publicationDate || localISODate();
   const twitterScript=Object.values(doc.objects).some(object=>object.type==='embed'&&object.provider==='x')
     ? '\n  <script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>' : '';
-  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div></header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}\n</body>\n</html>\n`;
+  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>${doc.publicationId?`\n  <meta name="notes-editor-publication" content="${escapeHTML(doc.publicationId)}"/>\n  <meta name="notes-editor-source" content="${escapeHTML(doc.remoteSha||'')}"/>`: ''}\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div></header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}\n</body>\n</html>\n`;
 }
 
 export function localISODate() {
@@ -378,15 +483,15 @@ export function updateIndex(html, note) {
   const page = parser.parseFromString(html,'text/html');
   const list = page.querySelector('.notes-list');
   if (!list) throw new Error('The notes index has no published-notes list.');
-  const previous = [...list.children].find(li => li.getAttribute('data-note-slug') === note.slug);
+  const previous = [...list.children].find(li => li.getAttribute('data-note-slug') === publicSlug(note));
   const item = previous || page.createElement('li');
-  item.setAttribute('data-note-slug',note.slug);
+  item.setAttribute('data-note-slug',publicSlug(note));
   item.replaceChildren();
-  const link = page.createElement('a'); link.href = `${note.slug}.html`; link.textContent = note.title.trim();
+  const link = page.createElement('a'); link.href = `${publicSlug(note)}.html`; link.textContent = note.title.trim();
   const time = page.createElement('time'); time.className = 'publication-date';
   time.dateTime = note.publicationDate; time.textContent = formatDate(note.publicationDate);
   item.append(link,time);
-  if (!previous) list.prepend(item);
+  if (!previous) { const before=[...list.children].find(row=>(row.querySelector('time')?.dateTime||'')<note.publicationDate); list.insertBefore(item,before||null); }
   return `<!DOCTYPE html>\n${page.documentElement.outerHTML}\n`;
 }
 
@@ -461,6 +566,30 @@ export class GitHub {
     const files=await this.request(`/contents/drafts/${directory}?ref=${DRAFT_BRANCH}`,{allow404:true});
     return Array.isArray(files) ? files.filter(file=>file.name.endsWith('.json')).map(file=>({...file,kind})) : [];
   }
+  async archives() {
+    const files=await this.request(`/contents/published/notes?ref=${DRAFT_BRANCH}`,{allow404:true});
+    return Array.isArray(files)?files.filter(file=>file.name.endsWith('.json')):[];
+  }
+  async moveSource(from,to,expectedSha,{transform=null,message='Move draft'}={}) {
+    const head=await this.ref(DRAFT_BRANCH);
+    if(!head?.object?.sha)throw new Error('Could not read the private repository branch.');
+    const parentSha=head.object.sha;
+    const [source,destination,parent]=await Promise.all([this.file(from,parentSha),this.file(to,parentSha),this.request(`/git/commits/${parentSha}`)]);
+    if(!source||source.sha!==expectedSha||destination) {
+      const error=new Error(destination?'That filename is already in use.':'The source changed or moved elsewhere. Reload the list.');error.conflict=true;throw error;
+    }
+    const replacement=transform?transform(JSON.parse(source.text),source):null;
+    const tree=[
+      {path:from,mode:'100644',type:'blob',sha:null},
+      {path:to,mode:'100644',type:'blob',...(replacement?{content:JSON.stringify(replacement,null,2)+'\n'}:{sha:source.sha})},
+    ];
+    const next=await this.request('/git/trees',{method:'POST',body:{base_tree:parent.tree.sha,tree}});
+    const commit=await this.request('/git/commits',{method:'POST',body:{message,tree:next.sha,parents:[parentSha]}});
+    await this.request(`/git/refs/heads/${DRAFT_BRANCH}`,{method:'PATCH',body:{sha:commit.sha,force:false}});
+    const saved=await this.file(to,commit.sha);
+    if(!saved)throw new Error('Move committed but could not verify the destination. Reload the list.');
+    return saved;
+  }
   async fileTimes(path,branch=DRAFT_BRANCH) {
     const commits=await this.request(`/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}&per_page=100`,{allow404:true});
     if(!Array.isArray(commits) || !commits.length) return {createdAt:0,savedAt:0};
@@ -475,11 +604,11 @@ export class GitHub {
       error.conflict=true; throw error;
     }
     const savedAt=new Date().toISOString(),savedTitle=document.title.trim();
-    const source={...document,savedTitle,remoteSha:undefined,remoteSavedAt:savedAt};
+    const source={...document,savedTitle,remoteSha:undefined,renamedFromSha:undefined,remoteSavedAt:savedAt};
     const result=await this.writeFile(path,JSON.stringify(source,null,2)+'\n',DRAFT_BRANCH,existing?.sha);
     document.remoteSha=result.content.sha;
     document.remoteSavedAt=savedAt;
-    document.savedTitle=savedTitle;
+    document.savedTitle=savedTitle;delete document.renamedFromSha;
     return result;
   }
   async deleteDraft(kind,slug,expectedSha=null) {
@@ -494,15 +623,15 @@ export class GitHub {
     return true;
   }
   async publish(note) {
-    const current=await this.file(`${note.slug}.html`,'main');
-    if (current && !current.text.includes(`<meta name="notes-editor-id" content="${escapeHTML(note.id)}"/>`)) {
+    const main=await this.ref('main');
+    const current=await this.file(`${publicSlug(note)}.html`,main.object.sha);
+    if (current && !ownsPublishedPage(current,note)) {
       throw new Error('That public address belongs to another note. Choose another filename.');
     }
-    const main=await this.ref('main');
     const parent=await this.request(`/git/commits/${main.object.sha}`);
-    const index=await this.file('index.html','main');
+    const index=await this.file('index.html',main.object.sha);
     const tree=[
-      {path:`${note.slug}.html`,mode:'100644',type:'blob',content:renderPublishedPage(note)},
+      {path:`${publicSlug(note)}.html`,mode:'100644',type:'blob',content:renderPublishedPage(note)},
       {path:'index.html',mode:'100644',type:'blob',content:updateIndex(index.text,note)},
     ];
     for(const [id,object] of Object.entries(note.objects)) {
@@ -516,6 +645,24 @@ export class GitHub {
     await this.request('/git/refs/heads/main',{method:'PATCH',body:{sha:commit.sha,force:false}});
     return commit;
   }
+  async unpublish(note) {
+    const main=await this.ref('main'),head=main.object.sha;
+    const [current,index,parent]=await Promise.all([this.file(`${publicSlug(note)}.html`,head),this.file('index.html',head),this.request(`/git/commits/${head}`)]);
+    if(current&&!ownsPublishedPage(current,note,{edition:Boolean(note.publicationId)}))throw new Error('The public page belongs to a different edition. No changes made.');
+    const page=new DOMParser().parseFromString(index.text,'text/html');
+    const entry=[...page.querySelectorAll('.notes-list [data-note-slug]')].find(item=>item.getAttribute('data-note-slug')===publicSlug(note));
+    if(!current&&!entry)return;
+    // If the page is already gone, an old index entry is safe to remove only
+    // when it points at the archived address.
+    entry?.remove();
+    const tree=[{path:'index.html',mode:'100644',type:'blob',content:'<!DOCTYPE html>\n'+page.documentElement.outerHTML+'\n'}];
+    if(current)tree.push({path:`${publicSlug(note)}.html`,mode:'100644',type:'blob',sha:null});
+    const next=await this.request('/git/trees',{method:'POST',body:{base_tree:parent.tree.sha,tree}});
+    const commit=await this.request('/git/commits',{method:'POST',body:{message:`Unpublish ${note.title}`,tree:next.sha,parents:[head]}});
+    await this.request('/git/refs/heads/main',{method:'PATCH',body:{sha:commit.sha,force:false}});
+    return commit;
+  }
+
 }
 
 export function openRecoveryDB() {

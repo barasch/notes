@@ -3,11 +3,11 @@ import {
   slugify, newNote, validateDocument, cleanInline,
   blocksFromEditor, editorBlockHTML, tableHTML, createCredential, unlockCredential, safeURL,
   safeImageURL, seal, recoveryPut, recoveryAll, recoveryDelete, localISODate, smartQuote,
-  smartApostrophePrefix, sameDraftContent, normalizeEmbedCode,
-} from './editor-core.js?v=20261113-1';
+  smartApostrophePrefix, sameDraftContent, normalizeEmbedCode, newVerse, versePassageHTML, renumberVerse, verseFromEditor, publicSlug, archivePath, ownsPublishedPage,
+} from './editor-core.js?v=20261222-1';
 import {newScript, scriptToFountain} from './script-core.js?v=20261111-1';
 import {downloadScriptPdf} from './script-pdf.js?v=20261106-1';
-import {ScriptEditor} from './script-editor.js?v=20261112-1';
+import {ScriptEditor} from './script-editor.js?v=20261222-1';
 
 const $ = id => document.getElementById(id);
 // Keep diagnostic instrumentation available for a targeted future test.
@@ -20,7 +20,7 @@ let note = null, revision = 0, localRevision = -1;
 let saveTimer = null, continuousTimer = null, overdueTimer = null, localWrite = null;
 let diagnosticTimer = null, diagnosticWrite = null, diagnosticPending = false, diagnosticSession = '', diagnosticSha = null;
 let localStatus = '';
-let selectedRange = null, selectedEditable = body, dialogContext = null, busy = false;
+let selectedRange = null, selectedEditable = body, dialogContext = null, busy = false, dashboardTab='drafts', dashboardGeneration=0;
 const mediaQuery=(query,fallback)=>window.matchMedia?.(query)||{get matches(){return fallback();}};
 const wideNotes=mediaQuery('(min-width: 1051px)',()=>window.innerWidth>1050);
 const compactMenus=mediaQuery('(max-width: 600px)',()=>window.innerWidth<=600);
@@ -94,7 +94,16 @@ function updateCollapsedHeader() {
   collapsed.hidden=!scrolledPastTitle;
   if(!scrolledPastTitle) return;
   $('collapsedTitle').textContent=title.value.trim()||`Untitled ${documentKind(note)}`;
-  $('collapsedSubtitle').textContent=documentKind(note)==='note'?$('noteSubtitle').value.trim():'';
+  let subtitle=documentKind(note)==='note'?$('noteSubtitle').value.trim():'';
+  if(documentKind(note)==='note') {
+    const line=toolbar.getBoundingClientRect().bottom+8;
+    for(const heading of body.querySelectorAll(':scope > h2, :scope > h3')) {
+      if(heading.getBoundingClientRect().top>line)break;
+      const copy=heading.cloneNode(true);copy.querySelectorAll('[data-note-id]').forEach(marker=>marker.remove());
+      const text=copy.textContent.trim();if(text)subtitle=text;
+    }
+  }
+  $('collapsedSubtitle').textContent=subtitle;
 }
 function localSnapshot() {
   if (!note) return null;
@@ -105,6 +114,7 @@ function localSnapshot() {
   }
   note.subtitle=$('noteSubtitle').value;
   note.blocks=blocksFromEditor(body,note.notes);
+  if(note.blocks.some(block=>block.type==='verse')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-smallcaps')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-normalcaps')||note.publicSlug)note.version=2;
   const used=new Set([...body.querySelectorAll('[data-note-id]')].map(el=>el.dataset.noteId));
   for (const id of Object.keys(note.notes)) if (!used.has(id)) delete note.notes[id];
   const usedObjects=new Set(note.blocks.filter(block=>block.type==='object').map(block=>block.id));
@@ -128,7 +138,7 @@ function markChanged() {
       warning('Local recovery has not saved your latest changes. Try Save draft or check browser storage.');
     }
   },30000);
-  if(documentKind(note)==='note')requestAnimationFrame(layoutNotes);
+  if(documentKind(note)==='note')requestAnimationFrame(()=>{layoutNotes();updateCollapsedHeader();});
 }
 async function saveLocal() {
   if(!key || !note) return;
@@ -162,7 +172,7 @@ async function flushLocal() {
 
 function focusBodyEnd() {
   const last=body.lastElementChild;
-  if(!last || last.matches('[data-object-id]')) body.insertAdjacentHTML('beforeend','<p><br></p>');
+  if(!last || last.matches('[data-object-id],[data-verse-id]')) body.insertAdjacentHTML('beforeend','<p><br></p>');
   const paragraph=body.lastElementChild;
   const range=document.createRange(); range.selectNodeContents(paragraph); range.collapse(false);
   const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
@@ -294,8 +304,8 @@ function focusHeading() {
   selectStart(first);
 }
 function ensureReferenceTail(marker) {
-  const block=marker.closest('p,h2,h3');
-  if(block?.parentElement!==body) return null;
+  const block=marker.closest('p,h2,h3,.verse-line');
+  if(!block||!body.contains(block)) return null;
   let sibling=marker.nextSibling;
   if(sibling?.nodeType===1 && sibling.hasAttribute('data-note-tail')) {
     const text=document.createTextNode(sibling.textContent);
@@ -314,6 +324,7 @@ function ensureReferenceTail(marker) {
 function refreshBody() {
   body.innerHTML=note.blocks.map(block=>editorBlockHTML(block,note)).join('') || '<h2><br></h2>';
   for(const marker of body.querySelectorAll('[data-note-id]')) ensureReferenceTail(marker);
+  for(const verse of body.querySelectorAll('[data-verse-id]'))renumberVerse(verse);
   layoutNotes();
 }
 function renderNote(noteId) {
@@ -449,13 +460,15 @@ function moveStyleMenuFocus(direction) {
 function updateWorkspaceMode() {
   const script=documentKind(note)==='script';
   document.body.classList.toggle('script-document',script);
+  document.body.classList.toggle('single-script-view',script&&scriptEditor.view==='single');
+  document.documentElement.style.setProperty('--writer-header-height',`${$('workspace').querySelector('.editor-toolbar').getBoundingClientRect().height||61}px`);
   $('paper').classList.toggle('script-mode',script);
   $('subtitleField').hidden=script;
   body.hidden=script;body.contentEditable=String(!script);
   $('scriptEditor').hidden=!script;$('noteRail').hidden=script;
   $('documentCommandHeading').textContent=script?'Script':'Note';
   $('menuPublish').hidden=script;$('menuDual').hidden=!script;$('menuScenes').hidden=!script;
-  $('openExportMenu').hidden=!script;$('insertCommandGroup').hidden=script;$('scriptViewOptions').hidden=!script;
+  $('openExportMenu').hidden=!script;$('insertCommandGroup').hidden=script;$('formatCommandGroup').hidden=script;$('scriptViewOptions').hidden=!script;
   styleOptions(script?'script':'note');
   if(script) {
     updateSceneCommand();
@@ -465,6 +478,7 @@ function updateWorkspaceMode() {
     }
   } else $('sceneRail').hidden=true;
   updateDocumentCommands();
+  if(script)requestAnimationFrame(()=>{scriptEditor.updatePageScale(true);updateCollapsedHeader();});
 }
 
 function updateSceneCommand() {
@@ -474,13 +488,14 @@ function updateSceneCommand() {
 }
 
 function loadNote(next,locallySaved=false) {
-  note=validateDocument(next);
+  note=validateDocument(next);selectedRange=null;selectedEditable=body;
   if(note.remoteSha&&!note.savedTitle) note.savedTitle=note.title.trim();
   revision=0; localRevision=locallySaved?0:-1;
   $('noteTitle').value=note.title;
   $('noteSubtitle').value=documentKind(note)==='note'?note.subtitle:'';
   $('noteRail').replaceChildren();
   view('workspace');
+
   updateWorkspaceMode();
   if(documentKind(note)==='script')scriptEditor.load(note);else refreshBody();
   githubStamp();localState(locallySaved?'ok':'pending');warning();
@@ -494,74 +509,123 @@ function stateForCopies(localDocument,remoteDocument) {
   if(sameDraftContent(localDocument,remoteDocument)) return 'saved';
   return (localDocument.remoteSha||null)===(remoteDocument.remoteSha||null)?'unsaved':'conflict';
 }
-async function showDashboard() {
+async function showDashboard(tab='drafts') {
   if(note) await flushLocal();
-  view('dashboardView'); note=null;
-  document.title='Writer';
-  history.replaceState(null,'','writer.html');
-  const list=$('draftList'); list.textContent='Loading drafts…';
+  view('dashboardView'); note=null;dashboardTab=tab;
+  document.body.classList.remove('single-script-view');
+  const generation=++dashboardGeneration;
+  $('draftsTab').setAttribute('aria-selected',String(tab==='drafts'));
+  $('publishedTab').setAttribute('aria-selected',String(tab==='published'));
+  document.querySelector('.new-document-holder').hidden=tab==='published';
+  document.title='Writer';history.replaceState(null,'','writer.html');
+  const list=$('draftList');list.textContent=tab==='drafts'?'Loading drafts…':'Loading published notes…';
   try {
-    const [noteFiles,scriptFiles,local]=await Promise.all([
-      draftGithub.drafts('note'),draftGithub.drafts('script'),recoveryAll(key),
+    const [noteFiles,scriptFiles,archives,local]=await Promise.all([
+      draftGithub.drafts('note'),draftGithub.drafts('script'),draftGithub.archives(),recoveryAll(key),
     ]);
-    const entries=[];
-    for(const [formKind,files] of [['note',noteFiles],['script',scriptFiles]]) {
+    const entries=[],published=[];
+    for(const [formKind,files,archived] of [['note',noteFiles,false],['script',scriptFiles,false],['note',archives,true]]) {
       for(const file of files) {
         const slug=file.name.slice(0,-5);
-        entries.push({state:'saved',formKind,slug,title:slug.replace(/-/g,' '),remoteSha:file.sha||null});
+        const entry={state:'saved',formKind,slug,title:slug.replace(/-/g,' '),remoteSha:file.sha||null,archived};
+        (archived?published:entries).push(entry);
       }
     }
-    await Promise.all(entries.map(async entry=>{
+    await Promise.all([...entries,...published].map(async entry=>{
       try {
-        const path=draftPath(entry.formKind,entry.slug);
+        const path=entry.archived?archivePath(entry.slug):draftPath(entry.formKind,entry.slug);
         const source=await draftGithub.file(path,'main');
+        if(!source)throw new Error('Source moved.');
         const draft=validateDocument(JSON.parse(source.text));
         draft.remoteSha=source.sha;entry.document=draft;entry.remoteDocument=draft;entry.remoteSha=source.sha;
-        entry.savedTitle=draft.savedTitle||draft.title;
-        entry.title=draft.title||entry.title;
-        entry.updatedAt=Date.parse(draft.remoteSavedAt||'')||0;
-        entry.createdAt=Number(draft.createdAt)||0;
-        if(!entry.createdAt || !entry.updatedAt) {
+        entry.savedTitle=draft.savedTitle||draft.title;entry.title=draft.title||entry.title;
+        entry.updatedAt=Date.parse(draft.remoteSavedAt||'')||0;entry.createdAt=Number(draft.createdAt)||0;
+        if(!entry.createdAt||!entry.updatedAt) {
           const times=await draftGithub.fileTimes(path,'main').catch(()=>({createdAt:0,savedAt:0}));
           entry.createdAt||=times.createdAt;entry.updatedAt||=times.savedAt;
         }
-        if(entry.createdAt&&!draft.createdAt) draft.createdAt=entry.createdAt;
-      } catch { /* A damaged remote draft still appears under its filename. */ }
+        if(entry.createdAt&&!draft.createdAt)draft.createdAt=entry.createdAt;
+        if(entry.formKind==='note'&&(entry.archived||draft.publicationId)) {
+          try {
+            const page=await publicGithub.file(`${publicSlug(draft)}.html`,'main');
+            entry.publicPage=page;
+            entry.publicStatus=page?(ownsPublishedPage(page,draft,{edition:Boolean(draft.publicationId)})?'live':'conflict'):'absent';
+          } catch {entry.publicStatus='unknown';}
+        }
+      } catch {entry.damaged=true;}
     }));
+    // A public commit succeeded but archival may have been interrupted.
+    // Do not expose that source as an ordinary editable draft.
+    for(let i=entries.length-1;i>=0;i--) {
+      const entry=entries[i];
+      if(entry.document?.publicationId&&['live','unknown','conflict'].includes(entry.publicStatus)) {
+        entry.pendingArchive=true;published.push(entry);entries.splice(i,1);
+      }
+    }
     for(const record of local) {
-      try {record.document=validateDocument(record.document);} catch {continue;}
-      const formKind=documentKind(record.document);
-      const remote=record.document.slug&&entries.find(entry=>entry.slug===record.document.slug&&entry.formKind===formKind);
+      const doc=record.document;
+      try {validateDocument(doc);}catch{continue;}
+      const formKind=documentKind(doc);
+      const archived=published.find(entry=>entry.document?.id===doc.id);
+      if(archived) {
+        if(sameDraftContent(doc,archived.remoteDocument))continue;
+        // Keep divergent browser writing recoverable; never overwrite a published edition.
+        entries.push({state:'browser',formKind,locallySaved:true,document:doc,slug:doc.slug,title:doc.title||'Recovered note',createdAt:doc.createdAt||record.savedAt,updatedAt:record.savedAt,recoveryCopy:true});
+        continue;
+      }
+      const remote=entries.find(entry=>entry.formKind===formKind&&entry.remoteDocument?.id===doc.id)
+        ||(doc.slug&&entries.find(entry=>entry.slug===doc.slug&&entry.formKind===formKind&&(!entry.remoteDocument||entry.remoteDocument.id===doc.id)));
       if(remote) {
-        if(!record.document.savedTitle&&remote.savedTitle) record.document.savedTitle=remote.savedTitle;
-        remote.state=remote.remoteDocument?stateForCopies(record.document,remote.remoteDocument):'conflict';
-        remote.document=remote.state==='saved'?remote.remoteDocument:record.document;
+        if(!doc.savedTitle&&remote.savedTitle)doc.savedTitle=remote.savedTitle;
+        if(doc.slug!==remote.slug&&remote.remoteDocument?.id===doc.id) {
+          const same=sameDraftContent({...doc,slug:remote.slug,publicSlug:remote.remoteDocument.publicSlug},remote.remoteDocument);
+          doc.slug=remote.slug;if(remote.remoteDocument.publicSlug)doc.publicSlug=remote.remoteDocument.publicSlug;
+          if(same||doc.remoteSha===remote.remoteDocument.renamedFromSha)doc.remoteSha=remote.remoteSha;
+          await recoveryPut(doc.id,doc,key);
+        }
+        remote.state=remote.remoteDocument?stateForCopies(doc,remote.remoteDocument):'conflict';
+        remote.document=remote.state==='saved'?remote.remoteDocument:doc;
         remote.locallySaved=true;remote.title=remote.document.title||remote.title;
-        if(remote.state!=='saved') remote.updatedAt=record.savedAt;
-        remote.createdAt=Number(record.document.createdAt)||remote.createdAt||record.savedAt;
-      } else entries.push({state:'browser',formKind,locallySaved:true,document:record.document,slug:record.document.slug,title:record.document.title||`Untitled ${formKind}`,createdAt:Number(record.document.createdAt)||Number(record.document.updatedAt)||record.savedAt,updatedAt:record.savedAt});
+        if(remote.state!=='saved')remote.updatedAt=record.savedAt;
+        remote.createdAt=Number(doc.createdAt)||remote.createdAt||record.savedAt;
+      } else entries.push({state:'browser',formKind,locallySaved:true,document:doc,slug:doc.slug,title:doc.title||`Untitled ${formKind}`,createdAt:Number(doc.createdAt)||Number(doc.updatedAt)||record.savedAt,updatedAt:record.savedAt});
     }
+    if(generation!==dashboardGeneration||$('dashboardView').hidden)return;
     list.replaceChildren();
-    if(!entries.length) {const p=document.createElement('p');p.textContent='No drafts yet.';list.append(p);}
-    entries.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
-    for(const entry of entries) {
-      const row=document.createElement('div'); row.className='draft-row';
-      const button=document.createElement('button'); button.type='button'; button.className='draft-title';button.textContent=entry.title;
-      button.addEventListener('click',()=>openDraft(entry));
+    const display=tab==='published'?published:entries;
+    if(!display.length){const p=document.createElement('p');p.textContent=tab==='published'?'No published notes yet.':'No drafts yet.';list.append(p);}
+    display.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+    for(const entry of display) {
+      const row=document.createElement('div');row.className='draft-row';
+      const button=document.createElement('button');button.type='button';button.className='draft-title';button.textContent=entry.title;
       const meta=document.createElement('div');meta.className='draft-meta';
-      const side=document.createElement('span');side.className='draft-kind';
-      const stateLabel={saved:'Saved on GitHub',unsaved:'Unsaved browser changes',browser:'Browser-only draft',conflict:'Browser and GitHub versions conflict'}[entry.state];
-      side.textContent=`${entry.formKind==='script'?'Script':'Note'} · ${stateLabel}`;
-      const filename=document.createElement('span');filename.className='draft-filename';filename.textContent=`Filename ${entry.slug||'not yet assigned'}`;
-      const created=document.createElement('span');created.className='draft-created';created.textContent=`Created ${formatDraftTime(entry.createdAt)}`;
-      const saved=document.createElement('span');saved.className='draft-saved';saved.textContent=`Last saved ${formatDraftTime(entry.updatedAt)}`;
-      meta.append(side,filename,created,saved);
       const actions=document.createElement('div');actions.className='draft-actions';
-      const remove=document.createElement('button');remove.type='button';remove.className='delete-draft';remove.textContent='Delete';
-      remove.addEventListener('click',()=>openDialog('delete-draft',null,{entry}));
-      actions.append(remove);row.append(button,meta,actions);list.append(row);
+      const action=(label,cls,callback)=>{const el=document.createElement('button');el.type='button';el.className=cls;el.textContent=label;el.addEventListener('click',callback);actions.append(el);return el;};
+      const viewPage=()=>{if(entry.publicStatus==='live')window.open(`${publicSlug(entry.document)}.html`,'_blank','noopener');};
+      if(tab==='published') {
+        button.addEventListener('click',viewPage);button.disabled=entry.publicStatus!=='live';
+        const status=document.createElement('span');status.className='draft-kind';
+        status.textContent=entry.damaged?'Unreadable archived source':entry.pendingArchive?'Publication archival pending':entry.publicStatus==='absent'?'Unpublished · restoration pending':entry.publicStatus==='live'?'Published':entry.publicStatus==='conflict'?'Public edition conflict':'Publication status unavailable';
+        meta.append(status);
+        const date=document.createElement('span');date.textContent=entry.document?.publicationDate?new Date(entry.document.publicationDate+'T12:00:00').toLocaleDateString(undefined,{dateStyle:'medium'}):'Publication date unavailable';meta.append(date);
+        if(entry.publicStatus==='live')action('View','view-published',viewPage);
+        if(entry.pendingArchive&&entry.publicStatus==='live')action('Finish archive','unpublish-draft',()=>openDialog('finish-archive',null,{entry}));
+        else if(entry.archived&&['live','absent'].includes(entry.publicStatus))action(entry.publicStatus==='live'?'Unpublish':'Restore draft','unpublish-draft',()=>openDialog('unpublish',null,{entry}));
+      } else {
+        button.addEventListener('click',()=>openDraft(entry));
+        const side=document.createElement('span');side.className='draft-kind';
+        const stateLabel={saved:'Saved on GitHub',unsaved:'Unsaved browser changes',browser:'Browser-only draft',conflict:'Browser and GitHub versions conflict'}[entry.state];
+        side.textContent=`${entry.formKind==='script'?'Script':'Note'} · ${entry.recoveryCopy?'Browser changes to published source — recover as copy':stateLabel}`;
+        const filename=document.createElement('span');filename.className='draft-filename';filename.textContent=`Filename ${entry.slug||'not yet assigned'}`;
+        const created=document.createElement('span');created.className='draft-created';created.textContent=`Created ${formatDraftTime(entry.createdAt)}`;
+        const saved=document.createElement('span');saved.className='draft-saved';saved.textContent=`Last saved ${formatDraftTime(entry.updatedAt)}`;
+        meta.append(side,filename,created,saved);
+        if(!entry.recoveryCopy&&!entry.damaged&&entry.state!=='conflict')action('Rename','rename-draft',()=>openDialog('rename-draft',null,{entry}));
+        action('Delete','delete-draft',()=>openDialog('delete-draft',null,{entry}));
+      }
+      row.append(button,meta,actions);list.append(row);
     }
-  } catch(error) {list.textContent=`Could not load drafts: ${error.message}`;}
+  } catch(error) {if(generation===dashboardGeneration)list.textContent=`Could not load documents: ${error.message}`;}
 }
 async function entryDocument(entry) {
   if(entry.document) return validateDocument(structuredClone(entry.document));
@@ -573,13 +637,13 @@ async function entryDocument(entry) {
 async function availableSlug(value,kind=documentKind(note)) {
   const base=slugify(value);
   if(!base) throw new Error('Enter a filename containing at least one letter or number.');
-  const [local,files]=await Promise.all([recoveryAll(key),draftGithub.drafts(kind)]);
+  const [local,files,archives]=await Promise.all([recoveryAll(key),draftGithub.drafts(kind),kind==='note'?draftGithub.archives():[]]);
   const occupied=new Set([
     ...local.filter(record=>documentKind(record.document)===kind).map(record=>record.document.slug).filter(Boolean),
-    ...files.map(file=>file.name.slice(0,-5)),
+    ...files.map(file=>file.name.slice(0,-5)),...archives.map(file=>file.name.slice(0,-5)),
   ]);
   for(let number=1;number<10_000;number++) {
-    const candidate=number===1?base:`${base}-${number}`;
+    const candidate=number===1?base:`${base.slice(0,90-String(number).length-1)}-${number}`;
     if(occupied.has(candidate)) continue;
     if(kind==='script'||!await publicGithub.file(`${candidate}.html`,'main')) return candidate;
   }
@@ -588,7 +652,7 @@ async function availableSlug(value,kind=documentKind(note)) {
 function independentCopy(source,slug) {
   const copy=structuredClone(source),now=Date.now();
   copy.id=crypto.randomUUID();copy.slug=slug;copy.remoteSha=null;copy.remoteSavedAt='';
-  copy.savedTitle='';copy.publicationDate='';copy.createdAt=now;copy.updatedAt=now;
+  copy.savedTitle='';copy.publicationDate='';delete copy.publicSlug;delete copy.publicationId;delete copy.renamedFromSha;copy.createdAt=now;copy.updatedAt=now;
   return copy;
 }
 async function ensureCreatedAt(document) {
@@ -601,7 +665,11 @@ async function ensureCreatedAt(document) {
 }
 async function openDraft(entry) {
   try {
-    const loaded=await entryDocument(entry);
+    let loaded=await entryDocument(entry);
+    if(entry.recoveryCopy) {
+      const original=loaded.id;loaded=independentCopy(loaded,'');
+      await recoveryPut(loaded.id,loaded,key);await recoveryDelete(original);
+    }
     loadNote(loaded,Boolean(entry.locallySaved));
     if(entry.state==='conflict') warning('The browser and GitHub versions both changed. Your browser copy is open and has not been overwritten. Use Revert only if you want the latest GitHub version.');
   } catch(error) {notice(`Could not open draft: ${error.message}`,true);}
@@ -622,18 +690,72 @@ async function resumeRequested() {
       } catch { /* Retain the local draft even if the remote file is damaged. */ }
     }
     if(remoteDocument) {
+      if(remoteDocument.publicationId) {
+        const published=await publicGithub.file(`${publicSlug(remoteDocument)}.html`,'main');
+        if(published)return showDashboard('published');
+      }
       const state=stateForCopies(saved.document,remoteDocument);
       loadNote(state==='saved'?remoteDocument:saved.document,true);
       if(state==='conflict') warning('The browser and GitHub versions both changed. Your browser copy is open and has not been overwritten. Use Revert only if you want the latest GitHub version.');
       return;
     }
+    if(saved.document.slug&&saved.document.remoteSha)return showDashboard();
     loadNote(saved.document,true);return;
   }
   if(slug && /^[a-z0-9-]+$/.test(slug)) {
     const file=await draftGithub.file(draftPath(requestedKind,slug),'main');
-    if(file) {const loaded=validateDocument(JSON.parse(file.text));loaded.remoteSha=file.sha;loadNote(loaded);return;}
+    if(file) {const loaded=validateDocument(JSON.parse(file.text));loaded.remoteSha=file.sha;
+      if(loaded.publicationId&&await publicGithub.file(`${publicSlug(loaded)}.html`,'main'))return showDashboard('published');
+      loadNote(loaded);return;}
   }
   await showDashboard();
+}
+
+async function renameEntry(entry,requested) {
+  const raw=String(requested).trim(),slug=raw.toLowerCase();
+  if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)||slug.length>90)throw new Error('Use a filename of up to 90 letters, digits and hyphens.');
+  if(slug===entry.slug)return;
+  const kind=entry.formKind,doc=await entryDocument(entry);
+  const [files,archives,local]=await Promise.all([draftGithub.drafts(kind),kind==='note'?draftGithub.archives():[],recoveryAll(key)]);
+  if([...files,...archives].some(file=>file.name===slug+'.json')||local.some(record=>record.document.id!==doc.id&&documentKind(record.document)===kind&&record.document.slug===slug))throw new Error('That filename is already in use.');
+  if(kind==='note'&&!doc.publicSlug&&await publicGithub.file(slug+'.html','main'))throw new Error('That public address is already in use.');
+  if(entry.remoteSha) {
+    const oldSha=entry.remoteSha,base=entry.remoteDocument;
+    if(!base||doc.remoteSha!==oldSha)throw new Error('The browser and GitHub versions conflict. Resolve the conflict before renaming.');
+    const result=await draftGithub.moveSource(draftPath(kind,entry.slug),draftPath(kind,slug),oldSha,{
+      message:`Rename ${entry.slug} to ${slug}`,transform:(source)=>({...source,slug,renamedFromSha:oldSha,remoteSha:undefined}),
+    });
+    doc.slug=slug;doc.remoteSha=result.sha;
+    await recoveryPut(doc.id,doc,key);
+  } else {
+    if(doc.remoteSha)throw new Error('The remote source is unavailable. Reopen the dashboard before renaming.');
+    doc.slug=slug;await recoveryPut(doc.id,doc,key);
+  }
+}
+async function finishArchive(doc,sha) {
+  const publicFile=await publicGithub.file(`${publicSlug(doc)}.html`,'main');
+  if(!ownsPublishedPage(publicFile,doc,{edition:true}))throw new Error('The public edition could not be verified; the draft remains intact.');
+  const result=await draftGithub.moveSource(draftPath(doc),archivePath(doc.slug),sha,{message:`Archive published Note ${doc.title}`});
+  // Retain any divergent local recovery. Only an exact authored snapshot is removable.
+  const records=await recoveryAll(key);
+  const record=records.find(record=>record.document.id===doc.id);
+  if(record&&sameDraftContent(record.document,doc))await recoveryDelete(doc.id);
+  return result;
+}
+async function restoreArchive(entry) {
+  const source=await draftGithub.file(archivePath(entry.slug),'main');
+  if(!source||source.sha!==entry.remoteSha)throw new Error('Archived source changed. Reload Published.');
+  const doc=validateDocument(JSON.parse(source.text));doc.remoteSha=source.sha;
+  if(await draftGithub.file(draftPath(doc),'main'))throw new Error('A draft already uses this filename. Rename that draft before restoring the archive.');
+  // Never remove the private archived source until the public removal succeeds.
+  await publicGithub.unpublish(doc);
+  const restored=await draftGithub.moveSource(archivePath(entry.slug),draftPath(doc),source.sha,{
+    message:`Restore unpublished Note ${doc.title}`,transform:value=>({...value,publicationId:undefined,remoteSha:undefined}),
+  });
+  const locals=await recoveryAll(key),record=locals.find(record=>record.document.id===doc.id);
+  if(record&&sameDraftContent(record.document,doc))await recoveryDelete(doc.id);
+  // Divergent writing remains in encrypted recovery; the dashboard detects conflict.
+  return restored;
 }
 
 function retainRange() {
@@ -641,14 +763,15 @@ function retainRange() {
   if(!selection.rangeCount) return;
   const anchor=selection.anchorNode;
   const caption=anchor?.nodeType===1?anchor.closest?.('[data-image-caption]'):anchor?.parentElement?.closest('[data-image-caption]');
+  const lane=(anchor?.nodeType===1?anchor:anchor?.parentElement)?.closest?.('.verse-lane,.dialog-note-field');
   const noteField=anchor?.nodeType===1?anchor.closest?.('.note-text'):anchor?.parentElement?.closest('.note-text');
-  if(body.contains(anchor) || noteField || caption) {
+  if(body.contains(anchor) || noteField || caption || lane) {
     selectedRange=selection.getRangeAt(0).cloneRange();
-    selectedEditable=caption||noteField||body;
+    selectedEditable=caption||noteField||lane||body;
   }
 }
 function restoreRange() {
-  if(!selectedRange || !selectedEditable.contains(selectedRange.startContainer)) {focusBodyEnd();return;}
+  if(!selectedRange || !selectedEditable.isConnected || !selectedEditable.contains(selectedRange.startContainer)) {selectedEditable=body;focusBodyEnd();return;}
   selectedEditable.focus();
   const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(selectedRange);
 }
@@ -659,6 +782,7 @@ function syncSelectedEditable() {
     if(id&&note.objects[id]?.type==='image') note.objects[id].captionHTML=cleanInline(caption.innerHTML,{}, {allowNotes:false});
     return;
   }
+  if(selectedEditable.matches?.('.verse-lane,.dialog-note-field'))return;
   const id=selectedEditable.closest?.('[data-note-id]')?.dataset.noteId;
   if(id) note.notes[id].html=cleanInline(selectedEditable.innerHTML,note.notes,{allowNotes:false});
 }
@@ -666,7 +790,7 @@ function escapeLegacyCaption(value='') {
   const holder=document.createElement('div');holder.textContent=String(value||'');return holder.innerHTML;
 }
 function insertNote(type) {
-  if(selectedEditable!==body) {notice('Place the cursor in the main text to attach a note.',true);return;}
+  if(selectedEditable!==body&&!selectedEditable.matches('.verse-lane')) {notice('Place the cursor in the main text to attach a note.',true);return;}
   restoreRange();
   const id=crypto.randomUUID();
   const marker=document.createElement('span');marker.className='editor-reference';
@@ -692,6 +816,99 @@ function insertObject(object) {
   else body.append(element);
   if(!element.nextElementSibling) element.insertAdjacentHTML('afterend','<p><br></p>');
   markChanged();layoutNotes();
+}
+function activeVerse() {
+  return selectedEditable?.closest?.('[data-verse-id]')||null;
+}
+function focusVerseLane(lane,end=false) {
+  const range=document.createRange();range.selectNodeContents(lane);range.collapse(!end);
+  lane.focus();const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);retainRange();
+}
+function verseLineFor(node) {return (node?.nodeType===1?node:node?.parentElement)?.closest('.verse-line');}
+function normalizeVerseLane(lane) {
+  // Native typing/paste may produce plain divs, paragraphs, or root text nodes.
+  // Preserve live descendants and caret rather than rerender the editing host.
+  for(const child of [...lane.childNodes]) {
+    if(child.nodeType===1&&['DIV','P'].includes(child.tagName)) {
+      child.classList.add('verse-line');child.dir='auto';
+    } else {
+      const line=document.createElement('div');line.className='verse-line';line.dir='auto';
+      child.before(line);line.append(child);
+    }
+  }
+  if(!lane.children.length)lane.innerHTML='<div class="verse-line" dir="auto"><br></div>';
+  renumberVerse(lane.closest('[data-verse-id]'));
+}
+function insertVerse(mode) {
+  const existing=activeVerse();
+  if(existing) {
+    if(existing.dataset.verseMode===mode)return;
+    if(mode==='single'&&[...existing.querySelectorAll('.verse-translation')].some(lane=>lane.textContent.trim()||lane.querySelector('[data-note-id]'))) {
+      notice('Remove the translation text before changing to single verse.',true);return;
+    }
+    if(mode==='single')existing.querySelectorAll('.verse-translation').forEach(lane=>lane.remove());
+    else for(const group of existing.querySelectorAll('.verse-passage')) {
+      const temp=document.createElement('template');temp.innerHTML=versePassageHTML({source:[''],translation:['']},'parallel',note.notes);
+      group.append(temp.content.querySelector('.verse-translation'));
+    }
+    existing.dataset.verseMode=mode;markChanged();focusVerseLane(existing.querySelector('.verse-source'));return;
+  }
+  if(selectedEditable!==body){notice('Place the cursor in the main text.',true);return;}
+  restoreRange();const selection=window.getSelection(),range=selection.rangeCount?selection.getRangeAt(0):null;
+  const block=currentBlock();
+  const verse=newVerse(mode);
+  if(range&&!range.collapsed) {
+    if(!block||block.tagName!=='P'||!block.contains(range.endContainer)) {notice('Select text within a single body paragraph, or place the cursor to insert verse.',true);return;}
+    const temp=document.createElement('div');temp.append(range.cloneContents());
+    const html=cleanInline(temp.innerHTML,note.notes);
+    // Splitting on authored breaks is safe only when markup is independently balanced.
+    const parts=html.split(/<br\s*\/?\s*>/i);
+    if(parts.length>1&&/<(?!br\b)/i.test(html)){notice('Insert a verse block and paste the lines into it to retain formatting safely.',true);return;}
+    verse.groups[0].source=parts;range.deleteContents();
+  }
+  const temp=document.createElement('template');temp.innerHTML=editorBlockHTML(verse,note);const element=temp.content.firstElementChild;
+  if(block&&block.tagName==='P'&&range&&block.contains(range.startContainer)) {
+    const tail=document.createRange();tail.setStart(range.startContainer,range.startOffset);tail.setEnd(block,block.childNodes.length);
+    const trailing=tail.extractContents();const after=document.createElement('p');after.append(trailing);if(!after.hasChildNodes())after.append(document.createElement('br'));
+    block.after(element,after);if(!block.textContent.trim()&&!block.querySelector('[data-note-id]'))block.remove();
+  } else if(block)block.after(element);
+  else body.append(element);
+  if(!element.nextElementSibling)element.insertAdjacentHTML('afterend','<p><br></p>');
+  note.version=2;renumberVerse(element);focusVerseLane(element.querySelector('.verse-source'));markChanged();
+}
+function newAlignedPassage(verse,after) {
+  const temp=document.createElement('template');
+  temp.innerHTML=versePassageHTML({source:[''],translation:['']},verse.dataset.verseMode,note.notes);
+  const next=temp.content.firstElementChild;after.after(next);renumberVerse(verse);markChanged();return next;
+}
+function resumeProse(verse) {
+  let next=verse.nextElementSibling;
+  if(!next?.matches('p')){next=document.createElement('p');next.innerHTML='<br>';verse.after(next);markChanged();}
+  selectStart(next);
+}
+function verseKeydown(event,lane) {
+  if(event.isComposing)return;
+  const verse=lane.closest('[data-verse-id]'),group=lane.closest('.verse-passage');
+  if((event.ctrlKey||event.metaKey)&&event.key==='Enter') {event.preventDefault();resumeProse(verse);return;}
+  if(event.key==='Tab'&&verse.dataset.verseMode==='parallel'&&!event.altKey&&!event.ctrlKey&&!event.metaKey) {
+    event.preventDefault();
+    const source=lane.dataset.verseSide==='source';
+    if(!event.shiftKey&&source)focusVerseLane(group.querySelector('.verse-translation'));
+    else if(event.shiftKey&&!source)focusVerseLane(group.querySelector('.verse-source'));
+    else if(event.shiftKey) {
+      const previous=group.previousElementSibling;if(previous)focusVerseLane(previous.querySelector('.verse-translation'),true);
+    } else {
+      const next=group.nextElementSibling||newAlignedPassage(verse,group);focusVerseLane(next.querySelector('.verse-source'));
+    }
+  }
+}
+function verseDialog(verse) {
+  const fields=$('dialogFields');fields.replaceChildren();
+  const start=fieldHTML('start','Starting line number',verse.dataset.verseStart||'1');start.querySelector('input').type='number';start.querySelector('input').min='1';start.querySelector('input').step='1';
+  fields.append(start,radioGroup('interval','Number lines',[['1','Every line'],['5','Every fifth line']],verse.dataset.verseInterval||'1'));
+  dialogContext={type:'verse-options',verse};$('dialogTitle').textContent='Verse options';$('deleteObject').hidden=true;
+  const submit=$('contentForm').querySelector('[type=submit]');submit.disabled=false;submit.textContent='Apply';submit.classList.remove('danger-button');
+  $('contentDialog').showModal();
 }
 function plainTextPaste(event) {
   event.preventDefault();
@@ -752,7 +969,7 @@ function openDialog(type,id=null,context={}) {
   const object=type==='note'?note.notes[id]:id?note.objects[id]:null;
   dialogContext={type,id,...context};
   const fields=$('dialogFields');fields.replaceChildren();
-  const heading={address:'Note address',link:'Link',image:'Image',quote:'Pull quote',table:'Table',embed:'Embed',note:'Edit note',token:'Replace GitHub token','save-as':'Save as',revert:'Revert to GitHub draft','delete-draft':'Delete draft'}[type];
+  const heading={address:'Note address',link:'Link',image:'Image',quote:'Pull quote',table:'Table',embed:'Embed',note:'Edit note',token:'Replace GitHub token','save-as':'Save as',revert:'Revert to GitHub draft','delete-draft':'Delete draft','rename-draft':'Rename draft','unpublish':'Unpublish Note','finish-archive':'Finish archival'}[type];
   $('dialogTitle').textContent=heading;
   $('deleteObject').hidden=!id||type==='note';
   const submit=$('contentForm').querySelector('[type=submit]');submit.disabled=false;submit.textContent=id?'Save':'Insert';submit.classList.toggle('danger-button',type==='delete-draft');
@@ -788,8 +1005,15 @@ function openDialog(type,id=null,context={}) {
     const hint=document.createElement('p');hint.textContent='Paste an X post embed or one HTTPS iframe. Scripts never run in Writer; supported embeds activate only on the published note.';
     fields.append(hint,fieldHTML('code','Embed code',editableEmbedCode(object),'textarea'),checkbox('fullwidth','Full width',object?.fullwidth));
   } else if(type==='note') {
-    const div=document.createElement('div');div.innerHTML=object.html;
-    fields.append(fieldHTML('text',object.type==='margin'?'Margin note':'Sidenote',div.textContent,'textarea'));
+    const formats=document.createElement('div');formats.className='dialog-format';
+    const field=document.createElement('div');field.className='dialog-note-field';field.contentEditable='true';field.setAttribute('role','textbox');field.setAttribute('aria-label',object.type==='margin'?'Margin note':'Sidenote');field.innerHTML=cleanInline(object.html,note.notes,{allowNotes:false});
+    field.addEventListener('paste',plainTextPaste);
+    for(const [command,label] of [['bold','B'],['italic','I'],['underline','U'],['smallcaps','SC'],['superscript','x²'],['subscript','x₂']]) {
+      const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-label',command);
+      button.addEventListener('pointerdown',event=>{retainRange();event.preventDefault();});
+      button.addEventListener('click',()=>{if(selectedEditable!==field){focusVerseLane(field,true);}applyInlineFormat(command);});formats.append(button);
+    }
+    fields.append(formats,field);$('contentForm').querySelector('[type=submit]').textContent='Save';
   } else if(type==='token') {
     fields.append(fieldHTML('token','New fine-grained GitHub token','','password'));
     $('contentForm').querySelector('[type=submit]').textContent='Replace token';
@@ -800,25 +1024,44 @@ function openDialog(type,id=null,context={}) {
   } else if(type==='revert') {
     const warning=document.createElement('p');warning.textContent='Replace this browser copy with the latest draft from GitHub? Unsaved browser changes will be discarded.';
     fields.append(warning);$('contentForm').querySelector('[type=submit]').textContent='Revert';
+  } else if(type==='rename-draft') {
+    fields.append(fieldHTML('slug','Filename (without .json)',context.entry.slug||slugify(context.entry.title)));
+    submit.textContent='Rename';
+  } else if(type==='unpublish'||type==='finish-archive') {
+    const p=document.createElement('p');p.textContent=type==='unpublish'?'Remove the public Note and restore its editable source to Drafts?':'Move the verified published source out of Drafts and into Published?';
+    fields.append(p);submit.textContent=type==='unpublish'?'Unpublish / restore':'Finish archive';
   } else if(type==='delete-draft') {
     const noun=context.entry?.formKind==='script'?'script':'note';
     const warning=document.createElement('p');warning.textContent=`Permanently delete “${context.entry?.title||`Untitled ${noun}`}”? This cannot be undone.${noun==='note'?' Any published page is unaffected.':''}`;
     fields.append(warning);$('contentForm').querySelector('[type=submit]').textContent='Delete permanently';
   }
   $('contentDialog').showModal();
-  fields.querySelector('input,textarea')?.focus();
+  fields.querySelector('input,textarea,.dialog-note-field')?.focus();
 }
 async function applyDialog(event) {
   event.preventDefault();
   const {type,id}=dialogContext||{};
   const form=$('contentForm');const data=new FormData(form);
   try {
+    if(type==='verse-options') {
+      const start=Number(data.get('start'));if(!Number.isSafeInteger(start)||start<1)throw new Error('Enter a positive whole line number.');
+      const verse=dialogContext.verse;verse.dataset.verseStart=String(start);verse.dataset.verseInterval=data.get('interval')==='5'?'5':'1';
+      renumberVerse(verse);markChanged();$('contentDialog').close();return;
+    }
+    if(['rename-draft','unpublish','finish-archive'].includes(type)) {
+      form.querySelector('[type=submit]').disabled=true;const entry=dialogContext.entry;
+      if(type==='rename-draft')await renameEntry(entry,data.get('slug'));
+      else if(type==='unpublish')await restoreArchive(entry);
+      else await finishArchive(entry.remoteDocument,entry.remoteSha);
+      $('contentDialog').close();notice(type==='rename-draft'?'Draft renamed.':type==='unpublish'?'Note restored to Drafts.':'Published source archived.');
+      await showDashboard(type==='finish-archive'?'published':'drafts');return;
+    }
     if(type==='delete-draft') {
       const submit=form.querySelector('[type=submit]');submit.disabled=true;
       const entry=dialogContext.entry;
-      if(entry.slug&&entry.remoteSha) await draftGithub.deleteDraft(entry.formKind,entry.slug,entry.remoteSha);
+      if(!entry.recoveryCopy&&entry.slug&&entry.remoteSha) await draftGithub.deleteDraft(entry.formKind,entry.slug,entry.remoteSha);
       const records=await recoveryAll(key);
-      for(const record of records) if(record.document.id===entry.document?.id || (entry.slug&&record.document.slug===entry.slug&&documentKind(record.document)===entry.formKind)) await recoveryDelete(record.id);
+      for(const record of records) if(record.document.id===entry.document?.id || (!entry.document&&!entry.recoveryCopy&&entry.slug&&record.document.slug===entry.slug&&documentKind(record.document)===entry.formKind)) await recoveryDelete(record.id);
       $('contentDialog').close();notice('Draft permanently deleted.');await showDashboard();return;
     }
     if(type==='revert') {
@@ -860,7 +1103,7 @@ async function applyDialog(event) {
       const text=String(data.get('text'))||url;
       const selection=window.getSelection();
       const range=selection.getRangeAt(0);
-      const blockOf=node=>node.nodeType===1?node.closest('p,h2,h3,.note-text'):node.parentElement?.closest('p,h2,h3,.note-text');
+      const blockOf=node=>node.nodeType===1?node.closest('p,h2,h3,.note-text,.verse-line'):node.parentElement?.closest('p,h2,h3,.note-text,.verse-line');
       if(!range.collapsed && blockOf(range.startContainer)!==blockOf(range.endContainer)) {
         throw new Error('Select link text within a single paragraph.');
       }
@@ -871,8 +1114,9 @@ async function applyDialog(event) {
       markChanged();
     }
     if(type==='note') {
-      note.notes[id].html=String(data.get('text')).replace(/[&<>]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[char]));
-      $('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`).innerHTML=note.notes[id].html;
+      note.notes[id].html=cleanInline($('dialogFields').querySelector('.dialog-note-field').innerHTML,note.notes,{allowNotes:false});
+      const field=$('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`);if(field)field.innerHTML=note.notes[id].html;
+      selectedEditable=body;selectedRange=null;
       markChanged();layoutNotes();
     }
     if(type==='image') {
@@ -938,6 +1182,7 @@ async function remoteAction(task) {
   const initialSha=note?.remoteSha;
   const controls=$('workspace').querySelector('.floating-tools');
   controls.style.pointerEvents='none';body.contentEditable='false';
+  const fields=[...$('workspace').querySelectorAll('[contenteditable="true"]')];fields.forEach(field=>field.contentEditable='false');
   $('noteTitle').disabled=$('noteSubtitle').disabled=true;
   $('noteRail').style.pointerEvents='none';$('scriptEditor').style.pointerEvents='none';
   try {
@@ -954,6 +1199,7 @@ async function remoteAction(task) {
       githubStamp();revision++;await saveLocal();
     }
     controls.style.pointerEvents='';body.contentEditable=String(documentKind(note)==='note');
+    fields.forEach(field=>{if(field.isConnected)field.contentEditable='true';});
     $('noteTitle').disabled=$('noteSubtitle').disabled=false;
     $('noteRail').style.pointerEvents='';$('scriptEditor').style.pointerEvents='';
     busy=false;$('menuSaveDraft').disabled=$('menuSaveAs').disabled=false;
@@ -963,6 +1209,10 @@ async function remoteAction(task) {
 async function writeDraft() {
   await remoteAction(async()=>{
     localSnapshot();
+    if(note.publicationId) {
+      if(await publicGithub.file(`${publicSlug(note)}.html`,'main'))throw new Error('This source has already been published. Return to Published to finish archiving it.');
+      delete note.publicationId;
+    }
     if(await forkChangedTitle()) return;
     await ensureCreatedAt(note);
     await draftGithub.saveDraft(note);
@@ -973,7 +1223,7 @@ async function writeDraft() {
 }
 async function forkChangedTitle({publishing=false}={}) {
   const saved=String(note.savedTitle||'').trim(),current=note.title.trim();
-  if(!note.remoteSha||!saved||saved===current) return false;
+  if(!note.remoteSha||!saved||saved===current||(documentKind(note)==='note'&&note.publicSlug)) return false;
   const sourceId=note.id,slug=await availableSlug(current,documentKind(note));
   const copy=independentCopy(note,slug);
   if(publishing) copy.publicationDate=localISODate();
@@ -1022,17 +1272,50 @@ async function revertDraft() {
 }
 async function publish() {
   if(documentKind(note)!=='note') {notice('Scripts can be exported as Fountain or PDF.',true);return;}
-  if(!await chooseAddress('publish')) return;
+  if(!await chooseAddress('publish'))return;
+  let published=false;
   await remoteAction(async()=>{
     localSnapshot();
-    const forked=await forkChangedTitle({publishing:true});
+    // A previously published address always belongs to this restored edition.
+    await forkChangedTitle({publishing:true});
     await ensureCreatedAt(note);
-    if(!note.publicationDate) note.publicationDate=localISODate();
-    if(!forked) await draftGithub.saveDraft(note);
-    await publicGithub.publish(note);
-    githubStamp();revision++;await saveLocal();
-    notice(`Published: ${location.origin}${location.pathname.replace(/writer\.html$/,'')}${note.slug}.html`);
+    if(await draftGithub.file(archivePath(note.slug),'main'))throw new Error('A published source already uses this filename.');
+    for(const [files,archived] of [[await draftGithub.drafts('note'),false],[await draftGithub.archives(),true]])for(const file of files) {
+      if(!archived&&file.name===note.slug+'.json')continue;
+      // Check both shelves; a restored, renamed draft may reserve an older public URL.
+      const name=file.name.slice(0,-5);
+      const source=await draftGithub.file(file.path||(archived?archivePath(name):draftPath('note',name)),'main');
+      if(!source)continue;
+      let other;try{other=JSON.parse(source.text);}catch{continue;}
+      if(other.id!==note.id&&other.publicSlug===publicSlug(note))throw new Error('Another Note retains this public address.');
+    }
+    if(!note.publicationDate)note.publicationDate=localISODate();
+    note.publicSlug=publicSlug(note);note.version=2;
+    const current=await publicGithub.file(`${publicSlug(note)}.html`,'main');
+    if(current) {
+      if(ownsPublishedPage(current,note,{edition:true})) {
+        published=true;await finishArchive(note,note.remoteSha);return;
+      }
+      if(!ownsPublishedPage(current,note))throw new Error('That public address is already in use.');
+      throw new Error('A different edition of this Note is already public. Resolve it before publishing.');
+    }
+    note.publicationId=crypto.randomUUID();
+    await draftGithub.saveDraft(note);
+    revision++;await saveLocal();
+    await publicGithub.publish(note);published=true;
+    await finishArchive(note,note.remoteSha);
+    notice('Published and archived.');
   });
+  if(!published&&note?.publicationId) {
+    try {published=ownsPublishedPage(await publicGithub.file(`${publicSlug(note)}.html`,'main'),note,{edition:true});}catch{/* Status uncertain; the source and recovery remain intact. */}
+  }
+  if(published) {
+    // remoteAction has finished all recovery writes. Clean up only a matching
+    // browser snapshot, even if archival itself needs to be retried.
+    const snapshot=localSnapshot(),records=await recoveryAll(key);
+    if(records.some(record=>record.document.id===snapshot.id&&sameDraftContent(record.document,snapshot)))await recoveryDelete(snapshot.id);
+    clearTimeout(saveTimer);clearTimeout(continuousTimer);clearTimeout(overdueTimer);note=null;await showDashboard('published');
+  }
 }
 async function lock() {
   try {if(note) await flushLocal();}
@@ -1097,6 +1380,7 @@ for(const button of document.querySelectorAll('[data-new-kind]')) button.addEven
   loadNote(button.dataset.newKind==='script'?newScript():newNote());markChanged();$('noteTitle').focus();
 });
 $('dashboardLock').addEventListener('click',lock);
+$('draftsTab').addEventListener('click',()=>showDashboard('drafts'));$('publishedTab').addEventListener('click',()=>showDashboard('published'));
 $('workspaceWordmark').addEventListener('click',event=>{
   event.preventDefault();
   showDashboard().catch(error=>notice(error.message,true));
@@ -1116,6 +1400,7 @@ $('noteSubtitle').addEventListener('keydown',event=>{
 });
 body.addEventListener('input',event=>{
   repairLeadingApostrophe(event);
+  const lane=event.target.closest?.('.verse-lane');if(lane&&!event.isComposing)normalizeVerseLane(lane);
   const caption=event.target.closest?.('[data-image-caption]');
   if(caption) {
     const id=caption.closest('[data-object-id]')?.dataset.objectId;
@@ -1125,6 +1410,7 @@ body.addEventListener('input',event=>{
 });
 body.addEventListener('paste',plainTextPaste);
 body.addEventListener('keydown',event=>{
+  const lane=event.target.closest?.('.verse-lane');if(lane){verseKeydown(event,lane);return;}
   if(event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   if(event.key==='Tab') {
     const block=currentBlock();if(!block) return;
@@ -1136,10 +1422,11 @@ body.addEventListener('keydown',event=>{
 // Mobile keyboards often dispatch beforeinput without a useful keydown.
 body.addEventListener('beforeinput',event=>{
   if(insertSmartQuote(event)) return;
+  if(event.target.closest?.('.verse-lane'))return;
   if(event.inputType==='insertParagraph') advanceBlock(event);
 });
-body.addEventListener('load',event=>{if(event.target.tagName==='IMG') layoutNotes();},true);
-document.fonts?.ready.then(layoutNotes);
+body.addEventListener('load',event=>{if(event.target.tagName==='IMG'){layoutNotes();updateCollapsedHeader();}},true);
+document.fonts?.ready.then(()=>{layoutNotes();updateCollapsedHeader();});
 body.addEventListener('click',event=>{
   const marker=event.target.closest('[data-note-id]');
   if(marker) {event.preventDefault();openNote(marker.dataset.noteId);return;}
@@ -1181,7 +1468,17 @@ $('styleMenu').addEventListener('keydown',event=>{
 });
 function applyInlineFormat(command) {
   restoreRange();
-  if(!document.execCommand?.(command,false,null)) {
+  let value=null;
+  if(command==='smallcaps') {
+    const anchor=window.getSelection()?.anchorNode;
+    const parent=anchor?.nodeType===1?anchor:anchor?.parentElement;
+    const caps=parent?.closest('.writer-smallcaps,.writer-normalcaps,font[face^="writer-"]');
+    const active=caps?.classList.contains('writer-smallcaps')||caps?.getAttribute('face')==='writer-smallcaps';
+    document.execCommand?.('styleWithCSS',false,false);
+    value=active?'writer-normalcaps':'writer-smallcaps';command='fontName';
+    if(!selectedEditable.matches('.dialog-note-field'))note.version=2;
+  }
+  if(!document.execCommand?.(command,false,value)) {
     notice(`This browser could not apply ${command}.`,true);return;
   }
   if(selectedEditable!==body) {
@@ -1197,10 +1494,11 @@ document.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&!$('newDocumentMenu').hidden) {
     event.preventDefault();$('newDocumentMenu').hidden=true;$('newDocument').setAttribute('aria-expanded','false');$('newDocument').focus();return;
   }
-  if(event.key==='Escape' && (!$('commandMenu').hidden||!$('insertMenu').hidden||!$('exportMenu').hidden)) {
+  if(event.key==='Escape' && (!$('commandMenu').hidden||!$('insertMenu').hidden||!$('exportMenu').hidden||!$('formatMenu').hidden)) {
     event.preventDefault();
     if(!$('insertMenu').hidden) closeInsertMenu();
     else if(!$('exportMenu').hidden) closeExportMenu();
+    else if(!$('formatMenu').hidden) closeFormatMenu();
     else closeCommandMenu();
     return;
   }
@@ -1210,13 +1508,13 @@ document.addEventListener('keydown',event=>{
   if(keyName==='s' && !$('workspace').hidden && !$('contentDialog').open) {
     event.preventDefault();closeCommandMenu();saveDraft();return;
   }
-  const surface=event.target.closest?.('.editor-body,.note-text,.script-editor');
+  const surface=event.target.closest?.('.editor-body,.note-text,.script-editor,.dialog-note-field');
   if(!surface) return;
   if(surface.classList.contains('script-editor')) return;
   if(['b','i','u'].includes(keyName)) {
     event.preventDefault();retainRange();
     applyInlineFormat({b:'bold',i:'italic',u:'underline'}[keyName]);
-  } else if(keyName==='k') {
+  } else if(keyName==='k'&&!surface.matches('.dialog-note-field')) {
     event.preventDefault();retainRange();openDialog('link');
   }
   // Undo and redo retain the browser's native editing history. Their resulting
@@ -1225,10 +1523,23 @@ document.addEventListener('keydown',event=>{
 function closeCommandMenu() {
   $('commandMenu').hidden=true;
   $('insertMenu').hidden=true;
+  $('formatMenu').hidden=true;$('openFormatMenu').setAttribute('aria-expanded','false');
   $('exportMenu').hidden=true;
   $('openInsertMenu').setAttribute('aria-expanded','false');
   $('openExportMenu').setAttribute('aria-expanded','false');
   $('menuButton').setAttribute('aria-expanded','false');
+}
+function openFormatMenu() {
+  const verse=activeVerse();
+  for(const command of ['verse-options','verse-exit','verse-align'])$('formatMenu').querySelector(`[data-command="${command}"]`).hidden=!verse||(command==='verse-align'&&verse.dataset.verseMode!=='parallel');
+  $('formatMenu').hidden=false;$('openFormatMenu').setAttribute('aria-expanded','true');
+  if(compactMenus.matches)$('commandMenu').hidden=true;
+  $('formatMenu').querySelector('button')?.focus();
+}
+function closeFormatMenu() {
+  $('formatMenu').hidden=true;$('openFormatMenu').setAttribute('aria-expanded','false');
+  if(compactMenus.matches)$('commandMenu').hidden=false;
+  $('openFormatMenu').focus();
 }
 function openInsertMenu() {
   $('insertMenu').hidden=false;
@@ -1284,7 +1595,7 @@ $('menuButton').addEventListener('pointerdown',retainRange);
 $('menuButton').addEventListener('click',()=>{
   closeStyleMenu();
   const menu=$('commandMenu');
-  if(!menu.hidden||!$('insertMenu').hidden||!$('exportMenu').hidden) closeCommandMenu();
+  if(!menu.hidden||!$('insertMenu').hidden||!$('exportMenu').hidden||!$('formatMenu').hidden) closeCommandMenu();
   else {menu.hidden=false;$('menuButton').setAttribute('aria-expanded','true');}
 });
 function handleCommandClick(event) {
@@ -1292,7 +1603,7 @@ function handleCommandClick(event) {
   if(theme) {applyTheme(theme.dataset.theme);return;}
   const scriptView=event.target.closest('button[data-script-view]');
   if(scriptView) {
-    scriptEditor.setView(scriptView.dataset.scriptView);updateWorkspaceMode();return;
+    scriptEditor.setView(scriptView.dataset.scriptView);updateWorkspaceMode();if(scriptEditor.view==='single'&&window.scrollY)window.scrollTo(0,0);return;
   }
   const exportButton=event.target.closest('button[data-export]');
   if(exportButton){exportScript(exportButton.dataset.export);return;}
@@ -1303,13 +1614,21 @@ function handleCommandClick(event) {
     else openDialog(insert.dataset.insert);
     return;
   }
+  const formatting=event.target.closest('[data-format]');if(formatting){closeCommandMenu();applyInlineFormat(formatting.dataset.format);return;}
   const command=event.target.closest('[data-command]');
   if(!command) return;
+  if(command.dataset.command==='format-menu'){openFormatMenu();return;}
+  if(command.dataset.command==='format-back'){closeFormatMenu();return;}
   if(command.dataset.command==='insert-menu') {openInsertMenu();return;}
   if(command.dataset.command==='insert-back') {closeInsertMenu();return;}
   if(command.dataset.command==='export-menu') {openExportMenu();return;}
   if(command.dataset.command==='export-back') {closeExportMenu();return;}
   closeCommandMenu();
+  if(command.dataset.command==='verse')insertVerse('single');
+  if(command.dataset.command==='parallel-verse')insertVerse('parallel');
+  if(command.dataset.command==='verse-options'&&activeVerse())verseDialog(activeVerse());
+  if(command.dataset.command==='verse-align'&&activeVerse())focusVerseLane(newAlignedPassage(activeVerse(),selectedEditable.closest('.verse-passage')).querySelector('.verse-source'));
+  if(command.dataset.command==='verse-exit'&&activeVerse())resumeProse(activeVerse());
   if(command.dataset.command==='drafts') showDashboard().catch(error=>notice(error.message,true));
   if(command.dataset.command==='save') saveDraft().catch(error=>notice(error.message,true));
   if(command.dataset.command==='save-as') saveAs().catch(error=>notice(error.message,true));
@@ -1326,7 +1645,7 @@ function handleCommandClick(event) {
   if(command.dataset.command==='replace-token') openDialog('token');
   if(command.dataset.command==='lock') lock();
 }
-for(const button of document.querySelectorAll('#commandMenu button, #insertMenu button, #exportMenu button')) {
+for(const button of document.querySelectorAll('#commandMenu button, #insertMenu button, #exportMenu button, #formatMenu button')) {
   button.addEventListener('click',handleCommandClick);
 }
 document.addEventListener('click',event=>{
@@ -1354,6 +1673,7 @@ window.addEventListener('resize',()=>requestAnimationFrame(()=>{
   if(note&&!$('workspace').hidden) {
     resizeHeadingField($('noteTitle'));if(documentKind(note)==='note')resizeHeadingField($('noteSubtitle'));
   }
+  document.documentElement.style.setProperty('--writer-header-height',`${$('workspace').querySelector('.editor-toolbar').getBoundingClientRect().height||61}px`);
   layoutNotes();updateCollapsedHeader();
 }));
 window.addEventListener('pagehide',()=>{

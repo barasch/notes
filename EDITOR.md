@@ -2,7 +2,7 @@
 
 Writer is a static page at `https://barasch.github.io/notes/writer.html`. It creates
 Tufte-style Notes and screenplay-style Scripts. Existing handwritten HTML notes remain
-outside Writer. The public Notes index links to Writer.
+outside Writer. The site homepage links to Writer.
 
 ## One-time setup
 
@@ -36,10 +36,20 @@ decrypted; replace `editor-auth.json` manually and set up again.
 The Note editor places prose in the same narrow column and type as the public notes,
 with live references in the margin. The style selector and circular menu remain fixed
 at the lower right while the page scrolls. The site header remains fixed at the top;
-after a GitHub draft has been saved and the large title scrolls out of view, its title
-and subtitle appear compactly in that header.
+when the large title scrolls out of view, its title and current section or subsection appear compactly in that header.
 
-Use **Style** for body text or headings; the menu adds sidenotes, margin notes, links,
+Use **Style** for body text or headings. **Format** adds bold, italic, underline,
+small caps, superscript, subscript, Verse and Parallel verse. Verse is composed
+directly on the page. Return adds an authored line; wrapping is not counted.
+Blank lines are stanza breaks. In parallel verse, Tab from the original enters
+the translation; Tab from the translation starts or moves to the next aligned
+passage. Each passage can contain multiple independent lines in either column,
+so line-by-line and stanza alignment use the same structure. Shift-Tab moves
+backwards. Command/Control-Return or **Resume prose** leaves verse. **Verse options**
+sets the starting number and whether every line or every fifth line is labeled.
+On narrow screens the paired passages stack. Notes and inline formatting work
+in either column, and the published article preserves the verse structure.
+The menu adds sidenotes, margin notes, links,
 images, pull quotes, and native tables. For a table, paste tab-separated rows from a
 spreadsheet or another source. The first row becomes column headings, numeric cells
 align right, and Writer supports up to 20 columns and 1,000 data rows. Images may be
@@ -75,8 +85,10 @@ share the same US Letter, 12-point Courier layout.
 
 Select a second adjacent dialogue run and choose **Dual dialogue** to display the two
 runs simultaneously; **Separate dialogue** reverses it. Scripts open in Page view; the
-menu can switch to a continuous Pageless view, show or hide the linked Scene list,
-enter Focus mode, and export Fountain or PDF. Fountain export uses `^` for the second
+menu can switch to a continuous Pageless view or Single Page view, show or hide the linked Scene list,
+enter Focus mode, and export Fountain or PDF. Single Page fits the same screenplay sheet
+to the viewport; press Page Up/Page Down or tap the side margins to turn pages.
+The Scene list stays within the viewport while scrolling. Fountain export uses `^` for the second
 half of dual dialogue.
 There is intentionally no title page, Script publishing, RTF export, or Note export.
 
@@ -85,8 +97,8 @@ There is intentionally no title page, Script publishing, RTF export, or Note exp
 Focus enters full screen, hides the header and document title area, and leaves only the
 menu icon visible; hovering or focusing the control reveals the style selector. Choose
 **Exit focus** in the menu or press Escape to return to the full interface. Local
-recovery is encrypted in this browser's site storage around one second
-after a pause, or at least every five seconds during continuous typing. The circle's
+recovery is encrypted in this browser's site storage around 1.5 seconds
+after a pause, or at least every twenty seconds during continuous typing. The circle's
 border is green once recovered, yellow while changes are pending, and red with a
 warning if recovery fails or is overdue. Local recovery includes images, but it is
 specific to this browser and device. Clearing site data removes unsaved local copies.
@@ -101,7 +113,7 @@ preceding draft unchanged. Duplicate displayed titles are allowed and receive nu
 filenames. **Save as** creates an independent copy without changing its displayed title
 or the source draft.
 
-The Drafts page shows each form, filename, creation time, and last-saved time, and can
+The Drafts page shows each form, filename, creation time, and last-saved time, and can rename a file without changing its title or identity, or
 permanently delete a draft after confirmation. Deletion removes both the GitHub source
 draft and its local recovery copy but does not remove an already published Note page.
 The time above the title shows the last explicit GitHub draft save. Autosaves never
@@ -109,7 +121,15 @@ touch GitHub or advance that time.
 
 For Notes only, **Publish** first saves the private editable source draft, then makes
 one fast-forward commit to `notes/main` containing the article, image files, and index
-entry. Scripts cannot be published. If another device changed a draft, Writer refuses
+entry. The verified private source moves atomically from `drafts/notes/` to
+`published/notes/`. The dashboard's Published tab shows the archived source;
+View opens its public page, and Unpublish removes the public article and index
+entry and restores the editable archive. It retains its public address and
+original publication date even when the private filename is changed. A restored
+edition retains its identity when its title is changed; Save as still creates
+an independent copy. An interrupted archive or restoration can be finished
+from Published. Git history and uploaded image assets are retained.
+Scripts cannot be published. If another device changed a draft, Writer refuses
 to overwrite it and keeps the local copy for comparison.
 
 Run `npm ci && npm test` to exercise local recovery, credential encryption, Note and
