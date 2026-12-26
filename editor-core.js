@@ -126,7 +126,7 @@ export function draftPath(valueOrKind,slug) {
 
 // The same narrow HTML vocabulary is used for live editing, local recovery, and publication.
 // In particular, pasted markup can never introduce scripts or new image URLs.
-export function cleanInline(html, notes, {published = false, allowNotes = true, noteNumbers = null} = {}) {
+export function cleanInline(html, notes, {published = false, allowNotes = true, noteNumbers = null, editing = false} = {}) {
   const template = document.createElement('template');
   template.innerHTML = String(html || '');
   const isBlock = node => node.nodeType === 1 && /^(DIV|P)$/.test(node.tagName);
@@ -162,7 +162,9 @@ export function cleanInline(html, notes, {published = false, allowNotes = true, 
     if (tag === 'br') return '<br>';
     if (tag === 'span' || tag === 'font') {
       const caps = ['writer-smallcaps','writer-normalcaps'].find(cls => node.classList.contains(cls) || node.getAttribute('face')===cls || node.style?.fontFamily?.replace(/["']/g,'')===cls);
-      if(caps) return `<span class="${caps}">${inner}</span>`;
+      // In the editing host use the browser’s removable fontName representation.
+      // Saved and published HTML retain the canonical class-based spans.
+      if(caps) return editing&&!published ? `<font face="${caps}">${inner}</font>` : `<span class="${caps}">${inner}</span>`;
     }
     if (tag === 'b' || tag === 'strong') return `<strong>${inner}</strong>`;
     if (tag === 'i' || tag === 'em') return `<em>${inner}</em>`;
@@ -302,7 +304,7 @@ export function verseFromEditor(element,notes) {
 export function versePassageHTML(group,mode,notes,{published=false,number=()=>'',noteNumbers=new Map(),annotations=[]}={}) {
   const lane=side=>{
     const lines=(group[side]||['']).map(line=>{
-      let html=lineHTML(line,notes);
+      let html=lineHTML(line,notes,{editing:!published});
       const template=document.createElement('template');template.innerHTML=html;
       const nonempty=template.content.textContent.replace(/\u200b/g,'').trim()||template.content.querySelector('[data-note-id]');
       const numeral=side==='source'&&nonempty?number():'';
@@ -354,7 +356,7 @@ export function editorBlockHTML(block, doc) {
     const id = escapeHTML(block.id);
     if (object.type === 'image') {
       const placement=object.captionPlacement==='side'?'side':'below';
-      const caption=cleanInline(object.captionHTML ?? escapeHTML(object.caption||''),{},{allowNotes:false});
+      const caption=cleanInline(object.captionHTML ?? escapeHTML(object.caption||''),{},{allowNotes:false,editing:true});
       return `<figure class="editor-object image-object caption-${placement} ${object.fullwidth ? 'fullwidth' : ''}" data-object-id="${id}" contenteditable="false"><img src="${escapeHTML(object.data)}" alt="${escapeHTML(object.alt)}"><figcaption data-image-caption="true" contenteditable="true" role="textbox" aria-label="Image caption" spellcheck="true">${caption}</figcaption></figure>`;
     }
     if (object.type === 'table') {
@@ -370,7 +372,7 @@ export function editorBlockHTML(block, doc) {
     return `<blockquote class="editor-object pullquote" data-object-id="${id}" contenteditable="false"><p>${quoteTextHTML(object.text)}</p>${quoteSourceHTML(object)}</blockquote>`;
   }
   const tag = ['p','h2','h3'].includes(block.type) ? block.type : 'p';
-  return `<${tag}>${cleanInline(block.html,doc.notes) || '<br>'}</${tag}>`;
+  return `<${tag}>${cleanInline(block.html,doc.notes,{editing:true}) || '<br>'}</${tag}>`;
 }
 
 export function tableHTML(object) {

@@ -39,7 +39,9 @@ at the lower right while the page scrolls. The site header remains fixed at the 
 when the large title scrolls out of view, its title and current section or subsection appear compactly in that header.
 
 Use **Style** for body text or headings. **Format** adds bold, italic, underline,
-small caps, superscript, subscript, Verse and Parallel verse. Verse is composed
+small caps, superscript, subscript, Verse and Parallel verse. **Clear formatting**,
+immediately below Format, removes inline typography without changing paragraph styles,
+links, note references or verse structure. Verse is composed
 directly on the page. Return adds an authored line; wrapping is not counted.
 Blank lines are stanza breaks. In parallel verse, Tab from the original enters
 the translation; Tab from the translation starts or moves to the next aligned
@@ -50,7 +52,10 @@ sets the starting number and whether every line or every fifth line is labeled.
 On narrow screens the paired passages stack. Notes and inline formatting work
 in either column, and the published article preserves the verse structure.
 The menu adds sidenotes, margin notes, links,
-images, pull quotes, and native tables. For a table, paste tab-separated rows from a
+images, pull quotes, and native tables. Sidenotes display automatically updated
+numbers beside their editable text; margin notes remain unnumbered. To remove an
+existing link without removing its text, place the caret in the link, open the
+link dialog, and choose **Remove**. For a table, paste tab-separated rows from a
 spreadsheet or another source. The first row becomes column headings, numeric cells
 align right, and Writer supports up to 20 columns and 1,000 data rows. Images may be
 uploaded to the repository or displayed from an external HTTPS address. Their captions

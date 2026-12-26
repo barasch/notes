@@ -118,7 +118,7 @@ test('setup, encrypted local autosave, and reload require a passphrase without w
   assert.equal(document.querySelectorAll('#insertMenu [data-insert]').length,7);
   assert.deepEqual(
     [...document.querySelectorAll('#commandMenu [data-command]')].map(button=>button.dataset.command),
-    ['replace-token','lock','drafts','save','save-as','revert','publish','dual','scenes','export-menu','format-menu','insert-menu','focus'],
+    ['replace-token','lock','drafts','save','save-as','revert','publish','dual','scenes','export-menu','format-menu','clear-formatting','insert-menu','focus'],
   );
   assert.equal(document.querySelector('#workspace .site-wordmark span').textContent,'Writer');
   assert.equal(document.getElementById('workspaceWordmark').getAttribute('aria-label'),'All drafts');
@@ -164,6 +164,9 @@ test('setup, encrypted local autosave, and reload require a passphrase without w
   document.querySelector('[data-insert=sidenote]').click();
   assert.equal(editorBody.querySelectorAll('[data-note-id]').length,1);
   const noteField=document.querySelector('.rail-note .note-text');
+  assert.equal(document.querySelector('.rail-note-number').textContent,'1');
+  assert.equal(noteField.textContent,'','the number is not part of the editable note text');
+  assert.equal(noteField.getAttribute('aria-label'),'Sidenote 1');
   noteField.innerHTML='A source with <em>emphasis</em>.';
   noteField.dispatchEvent(new window.Event('input',{bubbles:true}));
 
@@ -279,8 +282,22 @@ test('style shortcuts follow title, subtitle, heading, subsection, body; an end 
   key(body,'Enter');
   assert.equal(body.firstElementChild.nextElementSibling.tagName,'P','Return splits the same Note editing host after a reference');
   assert.equal(body.firstElementChild.querySelector('[data-note-tail]'),null);
-  document.querySelector('.rail-note button').click();
-  assert.equal(body.querySelector('[data-note-id]'),null,'a reference remains removable after restyling');
+  // Add a margin note and another sidenote after the first reference.
+  const addNote=type=>{
+    const p=body.lastElementChild;caret(p,p.childNodes.length);
+    document.getElementById('menuButton').click();document.querySelector(`[data-insert=${type}]`).click();
+  };
+  addNote('margin');addNote('sidenote');
+  assert.deepEqual([...body.querySelectorAll('[data-note-id]')].map(el=>el.textContent),['1','⊕','2']);
+  assert.deepEqual([...document.querySelectorAll('.rail-note-number')].map(el=>el.textContent),['1','2']);
+  const rails=[...document.querySelectorAll('.rail-note')];
+  assert.equal(rails[1].querySelector('.rail-note-number'),null,'margin notes are not numbered');
+  rails[0].querySelector('button').click();
+  assert.deepEqual([...body.querySelectorAll('[data-note-id]')].map(el=>el.textContent),['⊕','1']);
+  assert.equal(document.querySelector('.rail-note-number').textContent,'1','rail numbers match after deleting an earlier sidenote');
+  assert.equal(rails[2].querySelector('.note-text').getAttribute('aria-label'),'Sidenote 1');
+  assert.equal(rails[2].querySelector('.note-text').textContent,'');
+  assert.equal(body.querySelector(`[data-note-id="${rails[0].dataset.noteId}"]`),null,'a reference remains removable after restyling');
   assert.match(body.textContent,/Continuing here/,'removing a reference does not erase subsequent writing');
   await until(()=>document.getElementById('menuButton').classList.contains('local-ok'));
   dom.window.dispatchEvent(new dom.window.Event('pagehide'));
@@ -317,6 +334,7 @@ test('floating controls, compact saved title, common shortcuts, and filename-bas
   shortcut('b');shortcut('i');shortcut('u');
   assert.deepEqual(commands,['bold','italic','underline']);
   shortcut('k');assert.equal(document.getElementById('contentDialog').open,true);
+  assert.equal(document.getElementById('deleteObject').hidden,true,'Remove only appears for an existing link');
   document.querySelector('#dialogFields [name=text]').value='Linked text';
   document.querySelector('#dialogFields [name=url]').value='first-note.html';
   document.getElementById('contentForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
@@ -325,10 +343,28 @@ test('floating controls, compact saved title, common shortcuts, and filename-bas
   window.getSelection().removeAllRanges();window.getSelection().addRange(linkRange);
   document.dispatchEvent(new window.Event('selectionchange'));
   shortcut('k');assert.equal(document.querySelector('#dialogFields [name=url]').value,'first-note.html');
+  assert.equal(document.getElementById('deleteObject').hidden,false);
   document.querySelector('#dialogFields [name=url]').value='revised-note.html';
   document.getElementById('contentForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   assert.equal(editor.querySelectorAll('a').length,1,'editing a link does not nest another link');
   assert.equal(link.getAttribute('href'),'revised-note.html');
+  link.innerHTML='<em>Linked</em> <strong>text</strong>';
+  const wholeLink=document.createRange();wholeLink.selectNode(link);
+  window.getSelection().removeAllRanges();window.getSelection().addRange(wholeLink);
+  document.dispatchEvent(new window.Event('selectionchange'));
+  shortcut('k');assert.equal(document.querySelector('#dialogFields [name=url]').value,'revised-note.html');
+  document.getElementById('deleteObject').click();
+  assert.equal(document.getElementById('contentDialog').open,false);
+  assert.equal(editor.querySelector('a'),null);
+  assert.equal(editor.querySelector('em').textContent,'Linked');
+  assert.equal(editor.querySelector('strong').textContent,'text');
+  assert.equal(document.getElementById('openFormatMenu').nextElementSibling.dataset.command,'clear-formatting');
+  assert.equal(document.querySelector('#formatMenu [data-command=clear-formatting]'),null);
+  document.getElementById('menuButton').click();
+  document.querySelector('[data-command=clear-formatting]').click();
+  assert.equal(commands.at(-1),'removeFormat');
+  assert.equal(document.getElementById('commandMenu').hidden,true);
+
   assert.equal(shortcut('z'),true,'undo is left to the browser editing history');
   assert.equal(shortcut('Z',{shiftKey:true}),true,'redo is left to the browser editing history');
 
@@ -476,7 +512,8 @@ test('New Script uses private script storage and exposes screenplay controls wit
   assert.ok(document.getElementById('scriptEditor').classList.contains('script-page-view'));
   assert.equal(document.querySelector('[data-script-view=page]').classList.contains('selected'),true);
   assert.equal(document.querySelector('[data-script-view=pageless]').classList.contains('selected'),false);
-  assert.deepEqual([...document.querySelectorAll('button[data-theme]')].map(button=>button.textContent),['Light','System','Dark']);
+  assert.deepEqual([...document.querySelectorAll('button[data-theme]')].map(button=>button.getAttribute('aria-label')),['Dark','Light','System']);
+  assert.ok([...document.querySelectorAll('button[data-theme]')].every(button=>button.querySelector('svg')&&button.title===button.getAttribute('aria-label')&&!button.textContent.trim()));
   assert.deepEqual([...document.querySelectorAll('[data-script-view]')].map(button=>button.textContent),['Page view','Single Page','Pageless']);
   assert.deepEqual([...document.querySelectorAll('#styleMenu [data-style]')].map(option=>option.dataset.style),['act','scene','action','character','parenthetical','dialogue','transition']);
 

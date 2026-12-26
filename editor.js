@@ -4,7 +4,7 @@ import {
   blocksFromEditor, editorBlockHTML, tableHTML, createCredential, unlockCredential, safeURL,
   safeImageURL, seal, recoveryPut, recoveryAll, recoveryDelete, localISODate, smartQuote,
   smartApostrophePrefix, sameDraftContent, normalizeEmbedCode, newVerse, versePassageHTML, renumberVerse, verseFromEditor, publicSlug, archivePath, ownsPublishedPage,
-} from './editor-core.js?v=20261222-1';
+} from './editor-core.js?v=20261226-1';
 import {newScript, scriptToFountain} from './script-core.js?v=20261111-1';
 import {downloadScriptPdf} from './script-pdf.js?v=20261106-1';
 import {ScriptEditor} from './script-editor.js?v=20261222-1';
@@ -34,7 +34,7 @@ function applyTheme(value) {
     if(selectedTheme==='system') localStorage.removeItem(themeKey);
     else localStorage.setItem(themeKey,selectedTheme);
   } catch { /* Theme persistence is optional when browser storage is unavailable. */ }
-  for(const button of document.querySelectorAll('[data-theme]')) {
+  for(const button of document.querySelectorAll('button[data-theme]')) {
     const active=button.dataset.theme===selectedTheme;
     button.setAttribute('aria-checked',String(active));button.classList.toggle('selected',active);
   }
@@ -343,7 +343,7 @@ function renderNote(noteId) {
   const field=document.createElement('div'); field.className='note-text'; field.contentEditable='true';
   field.setAttribute('role','textbox'); field.setAttribute('aria-label',data.type==='margin'?'Margin note':'Sidenote');
   field.setAttribute('aria-multiline','true');
-  field.innerHTML=cleanInline(data.html,note.notes,{allowNotes:false});
+  field.innerHTML=cleanInline(data.html,note.notes,{allowNotes:false,editing:true});
   field.addEventListener('input',event=>{repairLeadingApostrophe(event);data.html=cleanInline(field.innerHTML,note.notes,{allowNotes:false});markChanged();});
   field.addEventListener('paste',plainTextPaste);
   field.addEventListener('beforeinput',event=>{
@@ -358,6 +358,9 @@ function renderNote(noteId) {
     selection.removeAllRanges();selection.addRange(range);
     field.dispatchEvent(new window.Event('input',{bubbles:true}));
   });
+  if(data.type!=='margin') {
+    const number=document.createElement('span');number.className='rail-note-number';number.setAttribute('aria-hidden','true');aside.append(number);
+  }
   aside.append(remove,field);
   return aside;
 }
@@ -373,6 +376,13 @@ function layoutNotes() {
     if(!wideNotes.matches) continue;
     let aside=old.get(id); old.delete(id);
     if(!aside) {aside=renderNote(id);rail.append(aside);}
+    const number=aside.querySelector('.rail-note-number');
+    if(number) {
+      if(number.textContent!==marker.textContent) {
+        number.textContent=marker.textContent;
+        aside.querySelector('.note-text').setAttribute('aria-label',`Sidenote ${marker.textContent}`);
+      }
+    }
     const sectionTop=$('editorSection').getBoundingClientRect().top;
     const preferred=marker.getBoundingClientRect().top-sectionTop;
     aside.style.top=`${Math.max(preferred,lowerEdge)}px`;
@@ -979,8 +989,17 @@ function openDialog(type,id=null,context={}) {
   } else if(type==='link') {
     const start=selectedRange?.startContainer;
     const element=start?.nodeType===1?start:start?.parentElement;
-    const existing=element?.closest?.('a');
+    let existing=element?.closest?.('a');
+    // A selection made around the entire anchor can start in its parent.
+    if(!existing&&selectedRange&&!selectedRange.collapsed) {
+      const children=selectedRange.cloneContents();
+      if(children.childNodes.length===1&&children.firstChild?.matches?.('a')) {
+        const matches=[...selectedEditable.querySelectorAll('a')].filter(anchor=>selectedRange.intersectsNode(anchor));
+        if(matches.length===1)existing=matches[0];
+      }
+    }
     dialogContext.linkElement=existing&&selectedEditable.contains(existing)?existing:null;
+    $('deleteObject').hidden=!dialogContext.linkElement;
     fields.append(
       fieldHTML('text','Link text',dialogContext.linkElement?.textContent||selectedRange?.cloneContents().textContent||''),
       fieldHTML('url','Address',dialogContext.linkElement?.getAttribute('href')||'','url'),
@@ -1005,8 +1024,10 @@ function openDialog(type,id=null,context={}) {
     const hint=document.createElement('p');hint.textContent='Paste an X post embed or one HTTPS iframe. Scripts never run in Writer; supported embeds activate only on the published note.';
     fields.append(hint,fieldHTML('code','Embed code',editableEmbedCode(object),'textarea'),checkbox('fullwidth','Full width',object?.fullwidth));
   } else if(type==='note') {
+    const reference=body.querySelector(`[data-note-id="${CSS.escape(id)}"]`);
+    $('dialogTitle').textContent=object.type==='margin'?'Edit margin note':`Edit sidenote ${reference?.textContent||''}`.trim();
     const formats=document.createElement('div');formats.className='dialog-format';
-    const field=document.createElement('div');field.className='dialog-note-field';field.contentEditable='true';field.setAttribute('role','textbox');field.setAttribute('aria-label',object.type==='margin'?'Margin note':'Sidenote');field.innerHTML=cleanInline(object.html,note.notes,{allowNotes:false});
+    const field=document.createElement('div');field.className='dialog-note-field';field.contentEditable='true';field.setAttribute('role','textbox');field.setAttribute('aria-label',object.type==='margin'?'Margin note':'Sidenote');field.innerHTML=cleanInline(object.html,note.notes,{allowNotes:false,editing:true});
     field.addEventListener('paste',plainTextPaste);
     for(const [command,label] of [['bold','B'],['italic','I'],['underline','U'],['smallcaps','SC'],['superscript','x²'],['subscript','x₂']]) {
       const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-label',command);
@@ -1093,7 +1114,9 @@ async function applyDialog(event) {
       if(!url) throw new Error('Use an http(s), mailto, or relative note address.');
       const existing=dialogContext.linkElement;
       if(existing?.isConnected) {
-        existing.setAttribute('href',url);existing.textContent=String(data.get('text'))||url;
+        existing.setAttribute('href',url);
+        const text=String(data.get('text'))||url;
+        if(text!==existing.textContent)existing.textContent=text;
         if(selectedEditable!==body) syncSelectedEditable();
         markChanged();
         $('contentDialog').close();
@@ -1115,7 +1138,7 @@ async function applyDialog(event) {
     }
     if(type==='note') {
       note.notes[id].html=cleanInline($('dialogFields').querySelector('.dialog-note-field').innerHTML,note.notes,{allowNotes:false});
-      const field=$('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`);if(field)field.innerHTML=note.notes[id].html;
+      const field=$('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`);if(field)field.innerHTML=cleanInline(note.notes[id].html,note.notes,{allowNotes:false,editing:true});
       selectedEditable=body;selectedRange=null;
       markChanged();layoutNotes();
     }
@@ -1624,6 +1647,7 @@ function handleCommandClick(event) {
   if(command.dataset.command==='export-menu') {openExportMenu();return;}
   if(command.dataset.command==='export-back') {closeExportMenu();return;}
   closeCommandMenu();
+  if(command.dataset.command==='clear-formatting')applyInlineFormat('removeFormat');
   if(command.dataset.command==='verse')insertVerse('single');
   if(command.dataset.command==='parallel-verse')insertVerse('parallel');
   if(command.dataset.command==='verse-options'&&activeVerse())verseDialog(activeVerse());
@@ -1658,6 +1682,18 @@ document.addEventListener('click',event=>{
 $('contentForm').addEventListener('submit',applyDialog);
 $('cancelDialog').addEventListener('click',()=>$('contentDialog').close());
 $('deleteObject').addEventListener('click',()=>{
+  if(dialogContext?.type==='link') {
+    const link=dialogContext.linkElement;
+    if(link?.isConnected) {
+      const range=document.createRange();range.setStartBefore(link);range.collapse(true);
+      const children=[...link.childNodes];link.replaceWith(...children);
+      if(children.length)range.setStartAfter(children.at(-1));
+      range.collapse(true);selectedRange=range;
+      syncSelectedEditable();markChanged();layoutNotes();
+    }
+    $('contentDialog').close();
+    restoreRange();return;
+  }
   const id=dialogContext?.id;
   if(id) {body.querySelector(`[data-object-id="${CSS.escape(id)}"]`)?.remove();delete note.objects[id];markChanged();}
   $('contentDialog').close();

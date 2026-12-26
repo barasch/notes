@@ -208,6 +208,7 @@ test('verse passages preserve authored lines, arbitrary translation alignment, n
   block.groups=[{source:['<font face="writer-smallcaps">A Line</font>','<em>δεύτερος</em><span data-note-id="ref"></span>',''],translation:['Un','Deux','Trois']},{source:['שלישי<sup>2</sup>'],translation:['Third<sub>x</sub>']}];
   note.blocks=[{type:'p',html:'Claim<span data-note-id="prose"></span>'},block];
   const body=document.createElement('div');body.innerHTML=note.blocks.map(b=>editorBlockHTML(b,note)).join('');
+  assert.equal(body.querySelector('font[face=writer-smallcaps]').textContent,'A Line','live caps use the native removable representation');
   const verse=body.querySelector('.verse-block');renumberVerse(verse);
   assert.deepEqual([...verse.querySelectorAll('[data-line-number]')].map(el=>el.dataset.lineNumber),['5']);
   note.blocks=blocksFromEditor(body,note.notes);validateDocument(note);
