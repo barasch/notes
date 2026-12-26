@@ -253,3 +253,8 @@ test('unpublication verifies the exact edition and removes only the managed page
   assert.equal(tree.length,2);assert.equal(tree[1].path,'public-address.html');assert.equal(tree[1].sha,null);
   assert.match(tree[0].content,/Other note/);assert.doesNotMatch(tree[0].content,/public-address/);
 });
+
+test('inline styles emitted when clearing nested formatting survive sanitization as semantic tags',()=>{
+  assert.equal(cleanInline('<em style="font-weight: bold;">A</em>x<em style="font-weight: bold;">B</em>',{}),'<em><strong>A</strong></em>x<em><strong>B</strong></em>');
+  assert.equal(cleanInline('<span style="font-style:italic; text-decoration:underline; color:red">text</span>',{}),'<u><em>text</em></u>');
+});

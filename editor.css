@@ -53,6 +53,13 @@ body.editor-app button:disabled { cursor: wait; opacity: .5; }
 .edit-title::placeholder, .edit-subtitle::placeholder { color: var(--faint); opacity: .65; }
 .editor-section { position: relative; min-height: 30vh; }
 .editor-body { outline: none; min-height: 20rem; font-size: 1.4rem; line-height: 2rem; }
+/* Native editing sometimes splits nested emphasis into a supported inline style.
+   Recognize only the allowed typography even when CSP blocks the style attribute. */
+:is(.editor-body,.note-text,.dialog-note-field) :is([style*="font-weight: bold"],[style*="font-weight: 700"]) { font-weight: bold; }
+:is(.editor-body,.note-text,.dialog-note-field) [style*="font-style: italic"] { font-style: italic; }
+:is(.editor-body,.note-text,.dialog-note-field) :is([style*="text-decoration: underline"],[style*="text-decoration-line: underline"]) { text-decoration: underline; }
+:is(.editor-body,.note-text,.dialog-note-field) [style*="vertical-align: super"] { vertical-align: super; }
+:is(.editor-body,.note-text,.dialog-note-field) [style*="vertical-align: sub"] { vertical-align: sub; }
 .editor-body > p, .editor-body > h2, .editor-body > h3, .editor-body > blockquote, .editor-body > .editor-table { width: 55%; }
 .editor-body > div:not(.editor-object) { width: 55%; margin: 1.4rem 0; }
 .editor-body > p { min-height: 1em; }

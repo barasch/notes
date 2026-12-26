@@ -4,7 +4,7 @@ import {
   blocksFromEditor, editorBlockHTML, tableHTML, createCredential, unlockCredential, safeURL,
   safeImageURL, seal, recoveryPut, recoveryAll, recoveryDelete, localISODate, smartQuote,
   smartApostrophePrefix, sameDraftContent, normalizeEmbedCode, newVerse, versePassageHTML, renumberVerse, verseFromEditor, publicSlug, archivePath, ownsPublishedPage,
-} from './editor-core.js?v=20261226-1';
+} from './editor-core.js?v=20261226-2';
 import {newScript, scriptToFountain} from './script-core.js?v=20261111-1';
 import {downloadScriptPdf} from './script-pdf.js?v=20261106-1';
 import {ScriptEditor} from './script-editor.js?v=20261222-1';
@@ -1489,6 +1489,28 @@ $('styleMenu').addEventListener('keydown',event=>{
   if(event.key==='Home'||event.key==='End') {event.preventDefault();const options=$('styleMenu').querySelectorAll('[data-style]');(event.key==='Home'?options[0]:options[options.length-1])?.focus();}
   if(event.key==='Escape') {event.preventDefault();closeStyleMenu(true);}
 });
+function clearTypingFormatting() {
+  const anchor=window.getSelection()?.anchorNode;
+  const element=anchor?.nodeType===1?anchor:anchor?.parentElement;
+  const block=element?.closest('p,h2,h3,.verse-line,.note-text,[data-image-caption],.dialog-note-field')||selectedEditable;
+  const base=window.getComputedStyle(block);
+  // Match the block's default typography, not necessarily plain roman text:
+  // Heading and Subsection may themselves be italic.
+  if(typeof document.queryCommandState==='function')document.execCommand?.('styleWithCSS',false,false);
+  const defaults={bold:Number(base.fontWeight)>=600||base.fontWeight==='bold',
+    italic:base.fontStyle!=='normal',underline:base.textDecorationLine?.includes('underline')||false,
+    superscript:false,subscript:false};
+  for(const [command,active] of Object.entries(defaults)) {
+    if(typeof document.queryCommandState==='function'&&document.queryCommandState(command)!==active) {
+      document.execCommand(command,false,null);
+    }
+  }
+  const caps=element?.closest('.writer-smallcaps,.writer-normalcaps,font[face^="writer-"]');
+  const face=document.queryCommandValue?.('fontName')?.replace(/["']/g,'');
+  if(face==='writer-smallcaps'||(face!=='writer-normalcaps'&&(caps?.classList.contains('writer-smallcaps')||caps?.getAttribute('face')==='writer-smallcaps'))) {
+    document.execCommand('fontName',false,'writer-normalcaps');
+  }
+}
 function applyInlineFormat(command) {
   restoreRange();
   let value=null;
@@ -1501,7 +1523,10 @@ function applyInlineFormat(command) {
     value=active?'writer-normalcaps':'writer-smallcaps';command='fontName';
     if(!selectedEditable.matches('.dialog-note-field'))note.version=2;
   }
-  if(!document.execCommand?.(command,false,value)) {
+  const clearingCaret=command==='removeFormat'&&window.getSelection()?.isCollapsed;
+  const applied=document.execCommand?.(command,false,value);
+  if(clearingCaret)clearTypingFormatting();
+  else if(!applied) {
     notice(`This browser could not apply ${command}.`,true);return;
   }
   if(selectedEditable!==body) {

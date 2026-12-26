@@ -158,8 +158,20 @@ export function cleanInline(html, notes, {published = false, allowNotes = true, 
       // Bring that text back into the paragraph's single editing host.
       return walkChildren([...node.childNodes]);
     }
-    const inner = walkChildren([...node.childNodes]);
+    let inner = walkChildren([...node.childNodes]);
     if (tag === 'br') return '<br>';
+    // The native editing engine can move semantic styles onto adjacent inline
+    // elements when a formatting command splits a nested run. Preserve only
+    // the supported typography as canonical tags, never arbitrary CSS.
+    if (/^(span|font|b|strong|i|em|u|cite|sup|sub|a)$/.test(tag)) {
+      const style=document.createElement('span').style;style.cssText=node.getAttribute('style')||'';
+      const weight=style.fontWeight;
+      if(!['b','strong'].includes(tag)&&(weight==='bold'||Number(weight)>=600))inner=`<strong>${inner}</strong>`;
+      if(!['i','em'].includes(tag)&&/^(italic|oblique)/.test(style.fontStyle))inner=`<em>${inner}</em>`;
+      if(tag!=='u'&&/\bunderline\b/.test(style.textDecorationLine||style.textDecoration))inner=`<u>${inner}</u>`;
+      if(tag!=='sup'&&style.verticalAlign==='super')inner=`<sup>${inner}</sup>`;
+      if(tag!=='sub'&&style.verticalAlign==='sub')inner=`<sub>${inner}</sub>`;
+    }
     if (tag === 'span' || tag === 'font') {
       const caps = ['writer-smallcaps','writer-normalcaps'].find(cls => node.classList.contains(cls) || node.getAttribute('face')===cls || node.style?.fontFamily?.replace(/["']/g,'')===cls);
       // In the editing host use the browser’s removable fontName representation.

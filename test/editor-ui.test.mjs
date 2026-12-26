@@ -122,10 +122,10 @@ test('setup, encrypted local autosave, and reload require a passphrase without w
   );
   assert.equal(document.querySelector('#workspace .site-wordmark span').textContent,'Writer');
   assert.equal(document.getElementById('workspaceWordmark').getAttribute('aria-label'),'All drafts');
-  document.querySelector('[data-theme=dark]').click();
+  document.querySelector('button[data-theme=dark]').click();
   assert.equal(document.documentElement.dataset.theme,'dark');
-  assert.equal(document.querySelector('[data-theme=dark]').getAttribute('aria-checked'),'true');
-  document.querySelector('[data-theme=system]').click();
+  assert.equal(document.querySelector('button[data-theme=dark]').getAttribute('aria-checked'),'true');
+  document.querySelector('button[data-theme=system]').click();
   document.getElementById('menuButton').click();document.getElementById('openInsertMenu').click();
   assert.equal(document.getElementById('insertMenu').hidden,false);
   assert.equal(document.getElementById('openInsertMenu').getAttribute('aria-expanded'),'true');
