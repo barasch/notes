@@ -4,7 +4,9 @@ import {
   blocksFromEditor, editorBlockHTML, tableHTML, createCredential, unlockCredential, safeURL,
   safeImageURL, seal, recoveryPut, recoveryAll, recoveryDelete, localISODate, smartQuote,
   smartApostrophePrefix, sameDraftContent, normalizeEmbedCode, newVerse, versePassageHTML, renumberVerse, verseFromEditor, publicSlug, archivePath, ownsPublishedPage,
-} from './editor-core.js?v=20261226-2';
+} from './editor-core.js?v=20261228-1';
+import {unwrapEquation,renderMathML,equationMarkup,mathTokens,inUnclosedEquation,equationBeforeCaret} from './equations.js?v=20261228-1';
+import {mountVisualizations} from './visualizations.js?v=20261228-1';
 import {newScript, scriptToFountain} from './script-core.js?v=20261111-1';
 import {downloadScriptPdf} from './script-pdf.js?v=20261106-1';
 import {ScriptEditor} from './script-editor.js?v=20261222-1';
@@ -52,6 +54,7 @@ function formatDraftTime(value) {
 }
 
 function view(id) {
+  if(id!=='workspace')body.querySelectorAll('iframe[data-visualization-player]').forEach(frame=>frame.remove());
   for(const name of views) $(name).hidden = name !== id;
 }
 function notice(message, error = false) {
@@ -99,7 +102,7 @@ function updateCollapsedHeader() {
     const line=toolbar.getBoundingClientRect().bottom+8;
     for(const heading of body.querySelectorAll(':scope > h2, :scope > h3')) {
       if(heading.getBoundingClientRect().top>line)break;
-      const copy=heading.cloneNode(true);copy.querySelectorAll('[data-note-id]').forEach(marker=>marker.remove());
+      const copy=heading.cloneNode(true);copy.querySelectorAll('[data-note-id],annotation').forEach(marker=>marker.remove());
       const text=copy.textContent.trim();if(text)subtitle=text;
     }
   }
@@ -114,7 +117,10 @@ function localSnapshot() {
   }
   note.subtitle=$('noteSubtitle').value;
   note.blocks=blocksFromEditor(body,note.notes);
-  if(note.blocks.some(block=>block.type==='verse')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-smallcaps')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-normalcaps')||note.publicSlug)note.version=2;
+  if(note.blocks.some(block=>block.type==='verse')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-smallcaps')||JSON.stringify([note.blocks,note.notes,note.objects]).includes('writer-normalcaps')||note.publicSlug)note.version=Math.max(note.version,2);
+  if(body.querySelector('[data-math-source]')||$('noteRail').querySelector('[data-math-source]')||
+      Object.values(note.notes).some(value=>value.html?.includes('data-math-source='))||
+      Object.values(note.objects).some(value=>value.provider==='html'||value.captionHTML?.includes('data-math-source=')))note.version=3;
   const used=new Set([...body.querySelectorAll('[data-note-id]')].map(el=>el.dataset.noteId));
   for (const id of Object.keys(note.notes)) if (!used.has(id)) delete note.notes[id];
   const usedObjects=new Set(note.blocks.filter(block=>block.type==='object').map(block=>block.id));
@@ -196,7 +202,7 @@ function quoteContext(target) {
 }
 function insertSmartQuote(event) {
   if(event.isComposing||event.inputType!=='insertText'||(event.data!=="'"&&event.data!=='"')) return false;
-  const context=quoteContext(event.target);if(!context) return false;
+  const context=quoteContext(event.target);if(!context||context.editable&&inUnclosedEquation(context.before)) return false;
   const replacement=smartQuote(event.data,context.before,context.after);
   event.preventDefault();
   if(document.execCommand?.('insertText',false,replacement)) return true;
@@ -226,6 +232,7 @@ function repairLeadingApostrophe(event) {
   const range=selection.getRangeAt(0),node=range.startContainer;
   if(!range.collapsed||node.nodeType!==3) return;
   const before=node.data.slice(0,range.startOffset),fixed=smartApostrophePrefix(before);
+  if(inUnclosedEquation(before))return;
   if(fixed===before) return;
   const index=[...before].findIndex((char,position)=>char!==fixed[position]);
   if(index>=0) node.replaceData(index,1,'’');
@@ -325,6 +332,8 @@ function refreshBody() {
   body.innerHTML=note.blocks.map(block=>editorBlockHTML(block,note)).join('') || '<h2><br></h2>';
   for(const marker of body.querySelectorAll('[data-note-id]')) ensureReferenceTail(marker);
   for(const verse of body.querySelectorAll('[data-verse-id]'))renumberVerse(verse);
+  for(const marker of body.querySelectorAll('[data-math-source]'))ensureEquationTail(marker);
+  mountVisualizations(body);
   layoutNotes();
 }
 function renderNote(noteId) {
@@ -344,7 +353,8 @@ function renderNote(noteId) {
   field.setAttribute('role','textbox'); field.setAttribute('aria-label',data.type==='margin'?'Margin note':'Sidenote');
   field.setAttribute('aria-multiline','true');
   field.innerHTML=cleanInline(data.html,note.notes,{allowNotes:false,editing:true});
-  field.addEventListener('input',event=>{repairLeadingApostrophe(event);data.html=cleanInline(field.innerHTML,note.notes,{allowNotes:false});markChanged();});
+  for(const marker of field.querySelectorAll('[data-math-source]'))ensureEquationTail(marker);
+  field.addEventListener('input',event=>{maybeConvertEquation(event);repairLeadingApostrophe(event);data.html=cleanInline(field.innerHTML,note.notes,{allowNotes:false});markChanged();});
   field.addEventListener('paste',plainTextPaste);
   field.addEventListener('beforeinput',event=>{
     if(insertSmartQuote(event)) return;
@@ -825,6 +835,7 @@ function insertObject(object) {
   if(paragraph && body.contains(paragraph)) paragraph.after(element);
   else body.append(element);
   if(!element.nextElementSibling) element.insertAdjacentHTML('afterend','<p><br></p>');
+  mountVisualizations(element);
   markChanged();layoutNotes();
 }
 function activeVerse() {
@@ -884,7 +895,7 @@ function insertVerse(mode) {
   } else if(block)block.after(element);
   else body.append(element);
   if(!element.nextElementSibling)element.insertAdjacentHTML('afterend','<p><br></p>');
-  note.version=2;renumberVerse(element);focusVerseLane(element.querySelector('.verse-source'));markChanged();
+  note.version=Math.max(note.version,2);renumberVerse(element);focusVerseLane(element.querySelector('.verse-source'));markChanged();
 }
 function newAlignedPassage(verse,after) {
   const temp=document.createElement('template');
@@ -920,9 +931,179 @@ function verseDialog(verse) {
   const submit=$('contentForm').querySelector('[type=submit]');submit.disabled=false;submit.textContent='Apply';submit.classList.remove('danger-button');
   $('contentDialog').showModal();
 }
+function mathEditable(node) {
+  return (node?.nodeType===1?node:node?.parentElement)?.closest?.('.note-text,.dialog-note-field,.verse-lane,[data-image-caption],#editorBody')||null;
+}
+function makeEquation(source,display) {
+  // Validate before touching the document. The generated MathML, not pasted
+  // HTML, is the only markup that can enter the editable surface.
+  renderMathML(source,display);
+  const template=document.createElement('template');template.innerHTML=equationMarkup(source,display,{editing:true});
+  return template.content.firstElementChild;
+}
+function ensureEquationTail(marker) {
+  const next=marker.nextSibling;
+  if(next?.nodeType===3&&next.data.length)return next;
+  const tail=document.createTextNode('\u200b');marker.after(tail);return tail;
+}
+function selectAfterEquation(marker,editable) {
+  const tail=ensureEquationTail(marker),range=document.createRange();
+  range.setStart(tail,tail.data.startsWith('\u200b')?1:0);range.collapse(true);
+  editable.focus();const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);retainRange();
+}
+function realBlock(node) {
+  const block=(node?.nodeType===1?node:node?.parentElement)?.closest?.('p,h2,h3');
+  return block?.parentElement===body?block:null;
+}
+function emptyProse(element) {
+  return element?.isConnected&&!element.textContent.replace(/\u200b/g,'').trim()&&!element.querySelector('[data-math-source],[data-note-id],img');
+}
+function normalizeStandaloneDisplay(marker,display) {
+  const block=realBlock(marker);
+  if(!display||!block||block.tagName==='P')return;
+  const clone=block.cloneNode(true);clone.querySelectorAll('[data-math-source]').forEach(el=>el.remove());
+  if(!clone.textContent.replace(/\u200b/g,'').trim()&&!clone.querySelector('[data-note-id]')) {
+    const p=document.createElement('p');p.append(...block.childNodes);block.replaceWith(p);
+  }
+}
+function insertEquationRange(range,editable,source,display) {
+  const marker=makeEquation(source,display);
+  const start=editable===body?realBlock(range.startContainer):null;
+  const end=editable===body?realBlock(range.endContainer):null;
+  if(display&&start&&start===end&&emptyProse(start))range.selectNodeContents(start);
+  range.deleteContents();
+  if(editable===body&&range.startContainer===body) {
+    const p=document.createElement('p');p.append(marker);range.insertNode(p);
+  } else range.insertNode(marker);
+  if(start&&end&&start!==end)for(const block of [start,end])if(block!==realBlock(marker)&&emptyProse(block))block.remove();
+  normalizeStandaloneDisplay(marker,display);selectAfterEquation(marker,editable);
+  if(editable.matches('.verse-lane'))normalizeVerseLane(editable);
+  return marker;
+}
+function maybeConvertEquation(event) {
+  if(event.isComposing||!note||documentKind(note)!=='note'||busy)return;
+  if(event.inputType?.startsWith('delete')||event.inputType?.startsWith('history'))return;
+  if(typeof event.data==='string'&&event.data&&!/[\])]/.test(event.data.slice(-1)))return;
+  const selection=window.getSelection();if(!selection.rangeCount||!selection.isCollapsed)return;
+  const caret=selection.getRangeAt(0),editable=mathEditable(caret.startContainer);
+  if(!editable||!editable.contains(caret.startContainer))return;
+  const candidate=equationBeforeCaret(editable,caret);
+  if(!candidate)return;
+  try {insertEquationRange(candidate.range,editable,candidate.source,candidate.display);}
+  catch(error) {notice(`Equation not converted: ${error.message}`,true);}
+}
+function pasteMath(event,value) {
+  const tokens=mathTokens(value);
+  if(!tokens.some(token=>token.source!==undefined))return false;
+  const selection=window.getSelection();if(!selection.rangeCount)return false;
+  const range=selection.getRangeAt(0),editable=mathEditable(range.startContainer);
+  if(!editable||!editable.contains(range.endContainer))return false;
+  const fragment=document.createDocumentFragment(),equations=[];
+  let invalid=null,last=null;
+  const addText=text=>{
+    const lines=text.replace(/\r\n?/g,'\n').split('\n');
+    for(const [i,line] of lines.entries()){
+      if(i){last=document.createElement('br');fragment.append(last);}
+      if(line){last=document.createTextNode(line);fragment.append(last);}
+    }
+  };
+  for(const token of tokens) {
+    if(token.source===undefined){addText(token.text);continue;}
+    try {last=makeEquation(token.source,token.display);equations.push(last);fragment.append(last);}
+    catch(error){invalid=error;addText(token.raw);}
+  }
+  if(!equations.length){if(invalid)notice(`Equation not converted: ${invalid.message}`,true);return false;}
+  // For a whole display equation use the same placement and caret operation
+  // as typed input, including when the initial composing heading is empty.
+  if(equations.length===1&&tokens.every(token=>token.source!==undefined||!token.text.trim())) {
+    const token=tokens.find(token=>token.source!==undefined);
+    insertEquationRange(range,editable,token.source,token.display);
+  } else {
+    range.deleteContents();
+    if(editable===body&&range.startContainer===body) {
+      const paragraph=document.createElement('p');paragraph.append(fragment);range.insertNode(paragraph);
+    } else range.insertNode(fragment);
+    for(const marker of equations)ensureEquationTail(marker);
+    if(last?.matches?.('[data-math-source]'))selectAfterEquation(last,editable);
+    else if(last){range.setStartAfter(last);range.collapse(true);selection.removeAllRanges();selection.addRange(range);retainRange();}
+  }
+  if(invalid)notice(`One equation was left as LaTeX: ${invalid.message}`,true);
+  editable.dispatchEvent(new window.Event('input',{bubbles:true}));
+  return true;
+}
+
+let equationContext=null;
+function equationPlacement() {return $('equationForm').querySelector('[name="equation-placement"]:checked')?.value==='display';}
+function previewEquation() {
+  const parsed=unwrapEquation($('equationSource').value,equationPlacement()),preview=$('equationPreview'),error=$('equationError');
+  // The radio choice governs placement; delimiters in the source field are
+  // accepted for convenience, then discarded from the stored equation.
+  const display=equationPlacement();
+  preview.replaceChildren();error.hidden=true;$('saveEquation').disabled=true;
+  if(!parsed.source)return;
+  try {
+    preview.innerHTML=renderMathML(parsed.source,display);$('saveEquation').disabled=false;
+  } catch(e){error.textContent=e.message;error.hidden=false;}
+}
+function openEquationDialog(marker=null) {
+  if(!note||documentKind(note)!=='note'||busy)return;
+  retainRange();
+  if(marker) {
+    const editable=mathEditable(marker);
+    if(!editable)return;
+    equationContext={marker,editable};
+  } else {
+    if(!selectedRange||!selectedEditable.isConnected||!selectedEditable.contains(selectedRange.startContainer)){
+      selectedEditable=body;focusBodyEnd();retainRange();
+    }
+    if(!selectedRange)return;
+    equationContext={range:selectedRange.cloneRange(),editable:selectedEditable};
+  }
+  const raw=marker?.dataset.mathSource??equationContext.range?.toString()??'';
+  const parsed=unwrapEquation(raw,marker?marker.dataset.mathDisplay==='display':equationContext.editable===body);
+  $('equationSource').value=parsed.source;
+  $('equationForm').querySelector(`[name="equation-placement"][value="${parsed.display?'display':'inline'}"]`).checked=true;
+  $('equationTitle').textContent=marker?'Edit equation':'Equation';$('saveEquation').textContent=marker?'Save':'Insert';$('removeEquation').hidden=!marker;
+  previewEquation();$('equationDialog').showModal();$('equationSource').focus();
+}
+$('equationSource').addEventListener('input',previewEquation);
+$('equationForm').addEventListener('change',previewEquation);
+$('cancelEquation').addEventListener('click',()=>$('equationDialog').close());
+$('equationForm').addEventListener('submit',event=>{
+  event.preventDefault();if(!equationContext)return;
+  const {editable,marker,range}=equationContext;
+  const parsed=unwrapEquation($('equationSource').value,equationPlacement()),display=equationPlacement();
+  try {
+    renderMathML(parsed.source,display);
+    if(!editable.isConnected||marker&&!marker.isConnected||range&&!editable.contains(range.startContainer))throw new Error('The original editing position is no longer available.');
+    $('equationDialog').close();
+    if(marker){
+      const replacement=makeEquation(parsed.source,display);marker.replaceWith(replacement);normalizeStandaloneDisplay(replacement,display);selectAfterEquation(replacement,editable);
+    } else insertEquationRange(range,editable,parsed.source,display);
+    editable.dispatchEvent(new window.Event('input',{bubbles:true}));
+  } catch(error) {notice(error.message,true);}
+});
+$('removeEquation').addEventListener('click',()=>{
+  const {marker,editable}=equationContext||{};if(!marker?.isConnected)return;
+  const range=document.createRange();range.setStartBefore(marker);range.collapse(true);
+  const tail=marker.nextSibling;marker.remove();
+  if(tail?.nodeType===3&&tail.data.startsWith('\u200b')){tail.deleteData(0,1);if(!tail.data)tail.remove();}
+  $('equationDialog').close();editable.focus();const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);retainRange();
+  editable.dispatchEvent(new window.Event('input',{bubbles:true}));
+});
+document.addEventListener('click',event=>{
+  const marker=event.target.closest?.('.writer-equation[data-math-source]');
+  if(marker){event.preventDefault();event.stopPropagation();openEquationDialog(marker);}
+},true);
+document.addEventListener('keydown',event=>{
+  const marker=event.target.closest?.('.writer-equation[data-math-source]');
+  if(marker&&['Enter',' '].includes(event.key)){event.preventDefault();event.stopPropagation();openEquationDialog(marker);}
+},true);
+
 function plainTextPaste(event) {
   event.preventDefault();
   const value=event.clipboardData.getData('text/plain');
+  if(pasteMath(event,value))return;
   if(document.execCommand?.('insertText',false,value)) return;
   const selection=window.getSelection();if(!selection.rangeCount) return;
   const range=selection.getRangeAt(0);range.deleteContents();
@@ -969,6 +1150,7 @@ function radioGroup(name,label,options,value) {
 }
 function editableEmbedCode(object) {
   if(!object) return '';
+  if(object.provider==='html')return object.code;
   if(object.provider==='x') return `${object.html}\n<script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>`;
   const allow=object.allow?` allow="${object.allow}"`:'';
   const fullscreen=object.allowFullscreen?' allowfullscreen':'';
@@ -1021,19 +1203,43 @@ function openDialog(type,id=null,context={}) {
     const hint=document.createElement('p');hint.textContent='Paste tab-separated cells. The first row contains column headings.';
     fields.append(hint,fieldHTML('tsv','Cells',object?.tsv||'','textarea'),fieldHTML('caption','Caption',object?.caption||''),checkbox('fullwidth','Full width',object?.fullwidth));
   } else if(type==='embed') {
-    const hint=document.createElement('p');hint.textContent='Paste an X post embed or one HTTPS iframe. Scripts never run in Writer; supported embeds activate only on the published note.';
-    fields.append(hint,fieldHTML('code','Embed code',editableEmbedCode(object),'textarea'),checkbox('fullwidth','Full width',object?.fullwidth));
+    const mode=radioGroup('embedMode','Embed type',[['external','External embed'],['html','HTML visualization']],object?.provider==='html'?'html':'external');
+    const hint=document.createElement('p');
+    const source=fieldHTML('code','Embed code',editableEmbedCode(object),'textarea');
+    const code=source.querySelector('textarea');code.spellcheck=false;code.setAttribute('autocapitalize','off');
+    const caption=fieldHTML('embedCaption','Caption (optional)',object?.caption||'');caption.className='embed-caption';
+    const previewButton=document.createElement('button');previewButton.type='button';previewButton.className='quiet-button';previewButton.textContent='Preview';
+    const preview=document.createElement('div');preview.className='visualization-preview';preview.hidden=true;
+    function updateMode(){
+      const html=mode.querySelector(':checked').value==='html';
+      hint.textContent=html?'Paste self-contained HTML, CSS, JavaScript or SVG. External resources are blocked in the isolated player.':'Paste an X post embed or a single HTTPS iframe.';
+      caption.hidden=previewButton.hidden=!html;preview.hidden=true;preview.replaceChildren();
+    }
+    mode.addEventListener('change',updateMode);
+    previewButton.addEventListener('click',()=>{
+      try {
+        const object=normalizeEmbedCode(code.value,{mode:'html',caption:caption.querySelector('input').value});
+        const host=document.createElement('div');host.className='visualization-host';host.dataset.visualizationCode=object.code;host.dataset.visualizationTitle=object.caption||'Visualization preview';
+        preview.replaceChildren(host);preview.hidden=false;mountVisualizations(preview);
+      } catch(error) {notice(error.message,true);}
+    });
+    fields.append(mode,hint,source,caption,checkbox('fullwidth','Full width',object?.fullwidth),previewButton,preview);updateMode();
+
   } else if(type==='note') {
     const reference=body.querySelector(`[data-note-id="${CSS.escape(id)}"]`);
     $('dialogTitle').textContent=object.type==='margin'?'Edit margin note':`Edit sidenote ${reference?.textContent||''}`.trim();
     const formats=document.createElement('div');formats.className='dialog-format';
     const field=document.createElement('div');field.className='dialog-note-field';field.contentEditable='true';field.setAttribute('role','textbox');field.setAttribute('aria-label',object.type==='margin'?'Margin note':'Sidenote');field.innerHTML=cleanInline(object.html,note.notes,{allowNotes:false,editing:true});
-    field.addEventListener('paste',plainTextPaste);
+    for(const marker of field.querySelectorAll('[data-math-source]'))ensureEquationTail(marker);
+    field.addEventListener('input',maybeConvertEquation);field.addEventListener('paste',plainTextPaste);
     for(const [command,label] of [['bold','B'],['italic','I'],['underline','U'],['smallcaps','SC'],['superscript','x²'],['subscript','x₂']]) {
       const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-label',command);
       button.addEventListener('pointerdown',event=>{retainRange();event.preventDefault();});
       button.addEventListener('click',()=>{if(selectedEditable!==field){focusVerseLane(field,true);}applyInlineFormat(command);});formats.append(button);
     }
+    const equationButton=document.createElement('button');equationButton.type='button';equationButton.textContent='Equation';
+    equationButton.addEventListener('pointerdown',event=>{retainRange();event.preventDefault();});
+    equationButton.addEventListener('click',()=>{if(selectedEditable!==field)focusVerseLane(field,true);openEquationDialog();});formats.append(equationButton);
     fields.append(formats,field);$('contentForm').querySelector('[type=submit]').textContent='Save';
   } else if(type==='token') {
     fields.append(fieldHTML('token','New fine-grained GitHub token','','password'));
@@ -1138,7 +1344,7 @@ async function applyDialog(event) {
     }
     if(type==='note') {
       note.notes[id].html=cleanInline($('dialogFields').querySelector('.dialog-note-field').innerHTML,note.notes,{allowNotes:false});
-      const field=$('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`);if(field)field.innerHTML=cleanInline(note.notes[id].html,note.notes,{allowNotes:false,editing:true});
+      const field=$('noteRail').querySelector(`[data-note-id="${CSS.escape(id)}"] .note-text`);if(field){field.innerHTML=cleanInline(note.notes[id].html,note.notes,{allowNotes:false,editing:true});for(const marker of field.querySelectorAll('[data-math-source]'))ensureEquationTail(marker);}
       selectedEditable=body;selectedRange=null;
       markChanged();layoutNotes();
     }
@@ -1172,7 +1378,7 @@ async function applyDialog(event) {
         ? {type:'quote',text:String(data.get('text')).trim(),source:String(data.get('source')).trim(),sourceUrl}
         : type==='table'
           ? {type:'table',tsv:String(data.get('tsv')).replace(/\r?\n+$/,''),caption:String(data.get('caption')).trim(),fullwidth:data.has('fullwidth')}
-          : normalizeEmbedCode(data.get('code'),{fullwidth:data.has('fullwidth')});
+          : normalizeEmbedCode(data.get('code'),{fullwidth:data.has('fullwidth'),mode:data.get('embedMode')||'external',caption:data.get('embedCaption')});
       if(type==='quote'&&!object.text) throw new Error('Add some content first.');
       if(type==='table'&&!object.tsv.trim()) throw new Error('Add some content first.');
       if(type==='table') tableHTML(object);
@@ -1195,7 +1401,7 @@ function updateObject(id,object) {
   note.objects[id]=object;
   const old=body.querySelector(`[data-object-id="${CSS.escape(id)}"]`);
   const parser=document.createElement('template');parser.innerHTML=editorBlockHTML({type:'object',id},note);
-  old.replaceWith(parser.content.firstElementChild);markChanged();
+  const replacement=parser.content.firstElementChild;old.replaceWith(replacement);mountVisualizations(replacement);markChanged();
 }
 
 async function remoteAction(task) {
@@ -1313,7 +1519,7 @@ async function publish() {
       if(other.id!==note.id&&other.publicSlug===publicSlug(note))throw new Error('Another Note retains this public address.');
     }
     if(!note.publicationDate)note.publicationDate=localISODate();
-    note.publicSlug=publicSlug(note);note.version=2;
+    note.publicSlug=publicSlug(note);note.version=Math.max(note.version,2);
     const current=await publicGithub.file(`${publicSlug(note)}.html`,'main');
     if(current) {
       if(ownsPublishedPage(current,note,{edition:true})) {
@@ -1422,6 +1628,7 @@ $('noteSubtitle').addEventListener('keydown',event=>{
   if(event.key==='Enter' && !event.isComposing) {event.preventDefault();focusHeading();}
 });
 body.addEventListener('input',event=>{
+  maybeConvertEquation(event);
   repairLeadingApostrophe(event);
   const lane=event.target.closest?.('.verse-lane');if(lane&&!event.isComposing)normalizeVerseLane(lane);
   const caption=event.target.closest?.('[data-image-caption]');
@@ -1449,6 +1656,7 @@ body.addEventListener('beforeinput',event=>{
   if(event.inputType==='insertParagraph') advanceBlock(event);
 });
 body.addEventListener('load',event=>{if(event.target.tagName==='IMG'){layoutNotes();updateCollapsedHeader();}},true);
+body.addEventListener('notes-visualization-resize',()=>{layoutNotes();updateCollapsedHeader();});
 document.fonts?.ready.then(()=>{layoutNotes();updateCollapsedHeader();});
 body.addEventListener('click',event=>{
   const marker=event.target.closest('[data-note-id]');
@@ -1521,7 +1729,7 @@ function applyInlineFormat(command) {
     const active=caps?.classList.contains('writer-smallcaps')||caps?.getAttribute('face')==='writer-smallcaps';
     document.execCommand?.('styleWithCSS',false,false);
     value=active?'writer-normalcaps':'writer-smallcaps';command='fontName';
-    if(!selectedEditable.matches('.dialog-note-field'))note.version=2;
+    if(!selectedEditable.matches('.dialog-note-field'))note.version=Math.max(note.version,2);
   }
   const clearingCaret=command==='removeFormat'&&window.getSelection()?.isCollapsed;
   const applied=document.execCommand?.(command,false,value);
@@ -1659,6 +1867,7 @@ function handleCommandClick(event) {
   if(insert) {
     closeCommandMenu();
     if(['sidenote','margin'].includes(insert.dataset.insert)) insertNote(insert.dataset.insert==='margin'?'margin':'sidenote');
+    else if(insert.dataset.insert==='equation')openEquationDialog();
     else openDialog(insert.dataset.insert);
     return;
   }
@@ -1706,6 +1915,7 @@ document.addEventListener('click',event=>{
 });
 $('contentForm').addEventListener('submit',applyDialog);
 $('cancelDialog').addEventListener('click',()=>$('contentDialog').close());
+$('contentDialog').addEventListener('close',()=>{for(const preview of $('dialogFields').querySelectorAll('.visualization-preview')){preview.replaceChildren();preview.hidden=true;}});
 $('deleteObject').addEventListener('click',()=>{
   if(dialogContext?.type==='link') {
     const link=dialogContext.linkElement;

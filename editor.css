@@ -284,3 +284,19 @@ body.editor-app button:disabled { cursor: wait; opacity: .5; }
 @media (max-width:760px) {
   .script-pageless-view .script-continuous { padding-left:0; padding-right:0; }
 }
+
+/* Equation source and preview use the existing content dialog. */
+.editor-app .writer-equation[contenteditable="false"] { cursor:pointer; border-radius:2px; }
+.editor-app .writer-equation[contenteditable="false"]:hover,
+.editor-app .writer-equation[contenteditable="false"]:focus-visible { outline:1px solid var(--rule); outline-offset:2px; }
+.equation-preview { min-height:3.2rem; padding:.8rem .5rem; overflow-x:auto; text-align:center; border:1px solid var(--rule); font-size:1.4rem; }
+#equationSource, #dialogFields textarea[name="code"] { font-family:ui-monospace,monospace; font-size:.95rem; white-space:pre-wrap; }
+#equationError { width:100%; margin:0; font: .85rem/1.4 var(--sans); color:var(--accent); overflow-wrap:anywhere; }
+.equation-error { color:var(--accent); font-family:ui-monospace,monospace; font-size:.9em; white-space:pre-wrap; }
+.dialog-actions #removeEquation { margin-right:auto; color:var(--accent); }
+.editor-body > .embed-visualization { position:relative; padding:0; border:0; margin:1.5rem 0; }
+.editor-body > .embed-visualization.fullwidth { width:90%; }
+.editor-body .visualization-edit { display:block; margin:0 0 .3rem auto; background:transparent; color:var(--muted); border:0; font: .75rem var(--sans); padding:.35rem .5rem; cursor:pointer; }
+.visualization-preview { margin:.65rem 0; border:1px solid var(--rule); padding:.5rem; }
+.visualization-preview[hidden], .embed-caption[hidden] { display:none; }
+@media (max-width:760px) { .editor-body > .embed-visualization.fullwidth { width:100%; } }

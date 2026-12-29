@@ -1,4 +1,5 @@
 import {validateScript} from './script-core.js?v=20261106-1';
+import {equationMarkup} from './equations.js?v=20261228-1';
 
 export const PUBLIC_REPOSITORY = 'barasch/notes';
 export const DRAFT_REPOSITORY = 'barasch/writer-private';
@@ -97,7 +98,7 @@ export function newNote() {
 }
 
 export function validateNote(value) {
-  if (!value || ![1,2].includes(value.version) || (value.kind && value.kind !== 'note')
+  if (!value || ![1,2,3].includes(value.version) || (value.kind && value.kind !== 'note')
     || !Array.isArray(value.blocks) || !value.notes || !value.objects) {
     throw new Error('This draft uses a format the editor cannot read. No changes were made.');
   }
@@ -126,7 +127,7 @@ export function draftPath(valueOrKind,slug) {
 
 // The same narrow HTML vocabulary is used for live editing, local recovery, and publication.
 // In particular, pasted markup can never introduce scripts or new image URLs.
-export function cleanInline(html, notes, {published = false, allowNotes = true, noteNumbers = null, editing = false} = {}) {
+export function cleanInline(html, notes, {published = false, allowNotes = true, noteNumbers = null, editing = false, renderEquations = false} = {}) {
   const template = document.createElement('template');
   template.innerHTML = String(html || '');
   const isBlock = node => node.nodeType === 1 && /^(DIV|P)$/.test(node.tagName);
@@ -140,6 +141,9 @@ export function cleanInline(html, notes, {published = false, allowNotes = true, 
     if (node.nodeType === 3) return escapeHTML(published ? node.nodeValue.replace(/\u200b/g,'') : node.nodeValue);
     if (node.nodeType !== 1) return '';
     const tag = node.tagName.toLowerCase();
+    if (tag === 'span' && node.hasAttribute('data-math-source')) {
+      return equationMarkup(node.getAttribute('data-math-source'),node.getAttribute('data-math-display')==='display',{editing,published,render:renderEquations});
+    }
     if (tag === 'span' && allowNotes && node.hasAttribute('data-note-id')) {
       const id = node.getAttribute('data-note-id');
       const note = notes[id];
@@ -151,7 +155,7 @@ export function cleanInline(html, notes, {published = false, allowNotes = true, 
       const label = note.type === 'margin'
         ? `<label for="${noteId}" class="margin-toggle">&#8853;</label>`
         : `<label for="${noteId}" class="margin-toggle sidenote-number"${numeric}></label>`;
-      return `${label}<input type="checkbox" id="${noteId}" class="margin-toggle"/><span class="${note.type === 'margin' ? 'marginnote' : 'sidenote'}"${numeric}>${cleanInline(note.html, notes, {allowNotes:false})}</span>`;
+      return `${label}<input type="checkbox" id="${noteId}" class="margin-toggle"/><span class="${note.type === 'margin' ? 'marginnote' : 'sidenote'}"${numeric}>${cleanInline(note.html, notes, {allowNotes:false,published:true})}</span>`;
     }
     if (tag === 'span' && allowNotes && node.hasAttribute('data-note-tail')) {
       // Older drafts placed text after a reference inside another editing host.
@@ -253,7 +257,13 @@ function twitterEmbedHTML(value='') {
   return `<blockquote class="twitter-tweet">${cleanTwitterChildren(blockquote.childNodes)}</blockquote>`;
 }
 
-export function normalizeEmbedCode(value, {fullwidth=false}={}) {
+export function normalizeEmbedCode(value, {fullwidth=false,mode='external',caption=''}={}) {
+  if(mode==='html') {
+    const code=String(value??'');
+    if(!code.trim())throw new Error('Paste the HTML visualization source.');
+    if(new TextEncoder().encode(code).length>500000)throw new Error('A visualization may contain up to 500 KB of self-contained HTML, CSS and JavaScript.');
+    return {type:'embed',provider:'html',code,caption:String(caption??'').trim(),fullwidth:Boolean(fullwidth)};
+  }
   const template=document.createElement('template');template.innerHTML=String(value||'').trim();
   const elements=[...template.content.children];
   const scripts=elements.filter(element=>element.tagName==='SCRIPT');
@@ -316,7 +326,7 @@ export function verseFromEditor(element,notes) {
 export function versePassageHTML(group,mode,notes,{published=false,number=()=>'',noteNumbers=new Map(),annotations=[]}={}) {
   const lane=side=>{
     const lines=(group[side]||['']).map(line=>{
-      let html=lineHTML(line,notes,{editing:!published});
+      let html=lineHTML(line,notes,{editing:!published,renderEquations:published});
       const template=document.createElement('template');template.innerHTML=html;
       const nonempty=template.content.textContent.replace(/\u200b/g,'').trim()||template.content.querySelector('[data-note-id]');
       const numeral=side==='source'&&nonempty?number():'';
@@ -360,6 +370,14 @@ function quoteTextHTML(value) {
   return escapeHTML(value).replace(/\r\n?|\n/g,'<br>');
 }
 
+function visualizationHTML(object,{editing=false,id=''}={}) {
+  const validated=normalizeEmbedCode(object.code,{mode:'html',caption:object.caption,fullwidth:object.fullwidth});
+  const classes=`${editing?'editor-object ':''}embed-object embed-visualization${validated.fullwidth?' fullwidth':''}`;
+  const edit=editing?'<button type="button" class="visualization-edit" aria-label="Edit visualization">Edit</button>':'';
+  const caption=validated.caption?`<div class="visualization-caption">${escapeHTML(validated.caption)}</div>`:'';
+  const host=`<div class="visualization-host" data-visualization-title="${escapeHTML(validated.caption||'Interactive visualization')}" data-visualization-code="${escapeHTML(validated.code)}">${editing?'':'<noscript>Enable JavaScript to view the visualization.</noscript>'}</div>`;
+  return `<div class="${classes}"${editing?` data-object-id="${escapeHTML(id)}" contenteditable="false"`:''}>${edit}${host}${caption}</div>`;
+}
 export function editorBlockHTML(block, doc) {
   if(block.type==='verse')return verseHTML(block,doc);
   if (block.type === 'object') {
@@ -375,6 +393,7 @@ export function editorBlockHTML(block, doc) {
       return `<div class="editor-object editor-table ${object.fullwidth ? 'fullwidth' : ''}" data-object-id="${id}" contenteditable="false">${tableHTML(object)}</div>`;
     }
     if (object.type === 'embed') {
+      if(object.provider==='html')return visualizationHTML(object,{editing:true,id:block.id});
       const classes=`editor-object embed-object embed-${object.provider==='x'?'x':'iframe'} ${object.fullwidth?'fullwidth':''}`;
       if(object.provider==='x') return `<div class="${classes}" data-object-id="${id}" contenteditable="false"><p class="embed-label">X post · static preview</p>${twitterEmbedHTML(object.html)}</div>`;
       const source=httpsURL(object.src);
@@ -436,6 +455,7 @@ export function publishedBlockHTML(block, doc,noteNumbers=new Map()) {
     }
     if (object.type === 'table') return `<div class="table-wrapper editor-published-table ${object.fullwidth ? 'fullwidth' : ''}">${tableHTML(object)}</div>`;
     if (object.type === 'embed') {
+      if(object.provider==='html')return visualizationHTML(object);
       const classes=`embed-object embed-${object.provider==='x'?'x':'iframe'} ${object.fullwidth?'fullwidth':''}`;
       if(object.provider==='x') {
         const fallback=twitterEmbedHTML(object.html);
@@ -477,9 +497,11 @@ export function renderPublishedPage(doc) {
   const title = escapeHTML(doc.title.trim());
   const subtitle = doc.subtitle.trim();
   const date = doc.publicationDate || localISODate();
+  const visualizationScript=doc.blocks.some(block=>block.type==='object'&&doc.objects[block.id]?.provider==='html')
+    ? '\n  <script type="module" src="visualizations.js?v=20261228-1"></script>' : '';
   const twitterScript=Object.values(doc.objects).some(object=>object.type==='embed'&&object.provider==='x')
     ? '\n  <script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>' : '';
-  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>${doc.publicationId?`\n  <meta name="notes-editor-publication" content="${escapeHTML(doc.publicationId)}"/>\n  <meta name="notes-editor-source" content="${escapeHTML(doc.remoteSha||'')}"/>`: ''}\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div></header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}\n</body>\n</html>\n`;
+  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>${doc.publicationId?`\n  <meta name="notes-editor-publication" content="${escapeHTML(doc.publicationId)}"/>\n  <meta name="notes-editor-source" content="${escapeHTML(doc.remoteSha||'')}"/>`: ''}\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css?v=20261228-1"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div></header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}${visualizationScript}\n</body>\n</html>\n`;
 }
 
 export function localISODate() {

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<!-- This is a fixed, sandboxed player, never the Writer application. Its
+     nested srcdoc inherits this policy. Only self-contained code runs. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Visualization player</title>
+<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%;background:transparent}</style>
+</head>
+<body>
+<script>
+'use strict';
+const MAX_CODE_BYTES=500000;
+let child=null,theme='light',initialized=false;
+const colors=`:root{color-scheme:light;--paper:#fffff8;--ink:#111;--muted:#77736b;--rule:#dedbd0;--accent:#9d391f}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#151515;--ink:#ddd;--muted:#a0a0a0;--rule:#424242;--accent:#d18a66}
+html,body{margin:0;padding:0;background:transparent;color:var(--ink);font-family:system-ui,sans-serif}
+body{min-width:0;overflow-wrap:anywhere;display:flow-root}svg,canvas,img{max-width:100%;box-sizing:border-box}input,button,select,textarea{font:inherit}`;
+const bridge=`
+'use strict';
+(function(){
+  function setTheme(value){if(value==='dark'||value==='light')document.documentElement.dataset.theme=value;}
+  addEventListener('message',event=>{
+    if(event.source===parent&&event.data?.type==='notes-visualization-theme')setTheme(event.data.theme);
+  });
+  let last=0,pending=false;
+  function height(){
+    pending=false;
+    const body=document.body;if(!body)return;
+    const rect=body.getBoundingClientRect();
+    const h=Math.ceil(Math.max(rect.height,body.scrollHeight,...Array.from(body.children).map(el=>el.getBoundingClientRect().bottom-rect.top)));
+    if(Number.isFinite(h)&&Math.abs(h-last)>1){last=h;parent.postMessage({type:'notes-visualization-content-height',height:h},'*');}
+  }
+  function schedule(){if(!pending){pending=true;requestAnimationFrame(height);}}
+  addEventListener('load',schedule);
+  addEventListener('resize',schedule);
+  addEventListener('DOMContentLoaded',()=>{
+    new ResizeObserver(schedule).observe(document.body);
+    new MutationObserver(schedule).observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+    schedule();
+  });
+})();`;
+function build(source) {
+  // Parsing is inert. User code is installed in a second opaque-origin frame,
+  // not in this player or in the privileged editor.
+  const page=new DOMParser().parseFromString(source,'text/html');
+  for(const el of page.querySelectorAll('base,meta[http-equiv]'))el.remove();
+  page.documentElement.dataset.theme=theme;
+  const style=page.createElement('style');style.textContent=colors;page.head.prepend(style);
+  const script=page.createElement('script');script.textContent=bridge;page.head.prepend(script);
+  return '<!doctype html>\n'+page.documentElement.outerHTML;
+}
+addEventListener('message',event=>{
+  if(event.source===parent) {
+    if(event.data?.type==='notes-visualization-init'&&!initialized&&typeof event.data.code==='string'&&new TextEncoder().encode(event.data.code).length<=MAX_CODE_BYTES) {
+      initialized=true;theme=event.data.theme==='dark'?'dark':'light';document.documentElement.style.colorScheme=theme;
+      child=document.createElement('iframe');child.title='Visualization content';
+      child.setAttribute('sandbox','allow-scripts');child.setAttribute('referrerpolicy','no-referrer');
+      child.style.colorScheme=theme;child.srcdoc=build(event.data.code);document.body.append(child);
+    } else if(event.data?.type==='notes-visualization-theme') {
+      theme=event.data.theme==='dark'?'dark':'light';document.documentElement.style.colorScheme=theme;if(child)child.style.colorScheme=theme;
+      child?.contentWindow?.postMessage({type:'notes-visualization-theme',theme},'*');
+    }
+    return;
+  }
+  if(event.source===child?.contentWindow&&event.origin==='null'&&event.data?.type==='notes-visualization-content-height'&&typeof event.data.height==='number'&&Number.isFinite(event.data.height)) {
+    parent.postMessage({type:'notes-visualization-height',height:Math.min(2200,Math.max(80,event.data.height))},'*');
+  }
+});
+</script>
+</body>
+</html>

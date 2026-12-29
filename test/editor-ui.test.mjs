@@ -115,7 +115,7 @@ test('setup, encrypted local autosave, and reload require a passphrase without w
   document.getElementById('unlockForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   await until(()=>!document.getElementById('workspace').hidden);
   assert.equal(document.querySelectorAll('.toolbar-tools > button').length,0,'workspace commands are inside the menu');
-  assert.equal(document.querySelectorAll('#insertMenu [data-insert]').length,7);
+  assert.equal(document.querySelectorAll('#insertMenu [data-insert]').length,8);
   assert.deepEqual(
     [...document.querySelectorAll('#commandMenu [data-command]')].map(button=>button.dataset.command),
     ['replace-token','lock','drafts','save','save-as','revert','publish','dual','scenes','export-menu','format-menu','clear-formatting','insert-menu','focus'],
@@ -597,4 +597,69 @@ test('New Script uses private script storage and exposes screenplay controls wit
   assert.equal(location.search,'');
   await new Promise(resolve=>setTimeout(resolve,150));
   dom.window.close();
+});
+
+test('equations and self-contained visualizations are editable and saved as source',async()=>{
+  const passphrase='long-example-passphrase-for-equation-tests';
+  const {record:encrypted}=await createCredential('token-for-equation-tests',passphrase);
+  files.set('editor-auth.json',{text:JSON.stringify(encrypted),sha:'equation-auth'});
+  const dom=page('https://barasch.github.io/notes/writer.html');
+  await import('../editor.js?equation-visualization');
+  await until(()=>!document.getElementById('unlockView').hidden);
+  document.getElementById('unlockPassphrase').value=passphrase;
+  document.getElementById('unlockForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>!document.getElementById('dashboardView').hidden);
+  document.getElementById('newDocument').click();document.querySelector('[data-new-kind=note]').click();
+  const editor=document.getElementById('editorBody'),title=document.getElementById('noteTitle');
+  title.value='Equation visualization test';title.dispatchEvent(new window.Event('input',{bubbles:true}));
+  const text=String.raw`\[\frac{1}{2}(50\%)+\frac{1}{2}(-40\%)=+5\%\]`;
+  editor.innerHTML='<p></p>';editor.firstElementChild.textContent=text;
+  const end=element=>{
+    const range=document.createRange();range.selectNodeContents(element);range.collapse(false);
+    window.getSelection().removeAllRanges();window.getSelection().addRange(range);
+    document.dispatchEvent(new window.Event('selectionchange'));
+  };
+  end(editor.firstElementChild.firstChild);
+  editor.dispatchEvent(new window.InputEvent('input',{bubbles:true,inputType:'insertText',data:']'}));
+  assert.equal(editor.querySelectorAll('mfrac').length,2);
+  assert.equal(editor.querySelector('.equation-display').dataset.mathSource,text.slice(2,-2));
+  const insert=type=>{document.getElementById('menuButton').click();document.querySelector(`[data-insert=${type}]`).click();};
+  insert('equation');
+  assert.equal(document.getElementById('equationDialog').open,true);
+  document.querySelector('[name=equation-placement][value=inline]').checked=true;
+  document.getElementById('equationSource').value='x^2';
+  document.getElementById('equationSource').dispatchEvent(new window.Event('input',{bubbles:true}));
+  assert.equal(document.querySelectorAll('#equationPreview msup').length,1);
+  document.getElementById('equationForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  assert.equal(editor.querySelector('.equation-inline').dataset.mathSource,'x^2');
+  editor.querySelector('.equation-inline').click();
+  assert.equal(document.getElementById('equationSource').value,'x^2');
+  document.getElementById('equationSource').value='x_1';
+  document.getElementById('equationForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  assert.equal(editor.querySelector('.equation-inline').dataset.mathSource,'x_1');
+  insert('embed');
+  const mode=document.querySelector('[name=embedMode][value=html]');mode.checked=true;mode.dispatchEvent(new window.Event('change',{bubbles:true}));
+  const code='<button id="test">Click</button><script>document.getElementById("test").onclick=()=>{};</script>';
+  document.querySelector('[name=code]').value=code;
+  document.querySelector('[name=embedCaption]').value='A test chart';
+  [...document.querySelectorAll('#dialogFields button')].find(el=>el.textContent==='Preview').click();
+  assert.equal(document.querySelector('.visualization-preview iframe').getAttribute('sandbox'),'allow-scripts');
+  document.getElementById('contentForm').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  const host=editor.querySelector('.visualization-host');assert.equal(host.dataset.visualizationCode,code);
+  assert.equal(host.querySelector('iframe').getAttribute('sandbox'),'allow-scripts');
+  assert.equal(editor.querySelector('script'),null);
+  editor.querySelector('.visualization-edit').click();
+  assert.equal(document.querySelector('[name=code]').value,code);
+  document.getElementById('cancelDialog').click();
+  document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'s',metaKey:true,bubbles:true,cancelable:true}));
+  await until(()=>files.has('drafts/notes/equation-visualization-test.json'));
+  const draft=JSON.parse(files.get('drafts/notes/equation-visualization-test.json').text);
+  assert.equal(draft.version,3);
+  assert.match(draft.blocks[0].html,/data-math-source=/);
+  assert.doesNotMatch(draft.blocks[0].html,/<math xmlns/);
+  assert.equal(Object.values(draft.objects).find(o=>o.provider==='html').code,code);
+  await until(()=>!document.getElementById('menuSaveDraft').disabled);
+  await until(()=>document.getElementById('remoteStamp').textContent.startsWith('Draft saved to GitHub:'));
+  await until(()=>document.getElementById('menuButton').classList.contains('local-ok'));
+  dom.window.dispatchEvent(new dom.window.Event('pagehide'));dom.window.close();
 });

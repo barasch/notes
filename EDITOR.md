@@ -63,6 +63,39 @@ are edited directly below or beside the image and support links and inline empha
 Side captions move below the image on narrow screens. An external image remains
 dependent on its host; publishing does not copy it into the repository.
 
+### Equations and visualizations
+
+Type or paste LaTeX delimited by `\(...\)` for inline math or `\[...\]` for a
+display equation. Closing the delimiter converts valid source into a typeset
+equation; malformed source stays available for correction. **Insert → Equation**
+opens a LaTeX field with inline/display placement and a live preview. Click an
+existing equation (or focus it and press Enter) to edit or remove it. This also
+works in sidenotes, captions and verse. A draft stores the original LaTeX, and
+the public article contains native MathML rendered by a locally bundled,
+version-pinned KaTeX (MIT license in `vendor/`); no math script is needed by
+the public article.
+
+**Insert → Embed** accepts the existing X/HTTPS iframe embeds or a self-contained
+HTML visualization. Choose **HTML visualization**, paste a complete HTML document
+or fragment containing HTML, CSS, JavaScript and/or SVG, optionally add a
+caption and select Full width, and use **Preview** before inserting. Click
+**Edit** above a visualization to revise the original source or remove it.
+The running visualization sits in an opaque-origin sandbox, never in Writer's
+DOM or on a directly addressable executable page. The isolated player blocks
+external resources and network requests, and does not receive credentials,
+draft data or access to the containing note. Bundle any required library or
+data into the source; Python/R programs, remote libraries, arbitrary fetches,
+and visualizations relying on ChatGPT-hosted services are not supported directly.
+A portable visualization can instead be generated or converted to standalone
+HTML. Each source is limited to 500 KB.
+
+HTML visualizations resize to their contents (80–2,200 px; taller contents
+can scroll) and follow the selected appearance. Use CSS variables `--paper`,
+`--ink`, `--muted`, `--rule`, and `--accent`, or `data-theme` on the HTML root
+to make a visualization theme-aware. The same sandboxed player is used when
+publishing. Equation and HTML visualization drafts use format version 3;
+previous drafts require no migration.
+
 Command on macOS, or Control on Windows and Linux, combines with B, I, and U for bold,
 italic, and underline; K inserts or edits a link; and S saves the GitHub draft. Native
 Command/Control-Z, Command/Control-Shift-Z, and Control-Y provide undo and redo. There

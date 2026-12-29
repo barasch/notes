@@ -7,8 +7,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'">
   <title>Writer</title>
   <link rel="icon" type="image/png" href="favicon.png"/>
-  <link rel="stylesheet" href="tufte.css"/>
-  <link rel="stylesheet" href="editor.css?v=20261226-2"/>
+  <link rel="stylesheet" href="tufte.css?v=20261228-1"/>
+  <link rel="stylesheet" href="editor.css?v=20261228-1"/>
 </head>
 <body class="editor-app">
   <div id="setupView" class="gate" hidden>
@@ -145,6 +145,7 @@
           <button type="button" role="menuitem" data-insert="image">Image</button>
           <button type="button" role="menuitem" data-insert="quote">Pull quote</button>
           <button type="button" role="menuitem" data-insert="table">Table</button>
+          <button type="button" role="menuitem" data-insert="equation">Equation</button>
           <button type="button" role="menuitem" data-insert="embed">Embed</button>
         </div>
         <div id="exportMenu" class="command-menu command-submenu" role="menu" aria-label="Export" hidden>
@@ -181,7 +182,20 @@
       <div class="dialog-actions"><button type="button" id="deleteObject" class="quiet-button" hidden>Remove</button><button type="button" id="cancelDialog" class="quiet-button">Cancel</button><button type="submit">Insert</button></div>
     </form>
   </dialog>
+  <dialog id="equationDialog" class="content-dialog">
+    <form id="equationForm" method="dialog">
+      <h2 id="equationTitle">Equation</h2>
+      <fieldset class="choice-group"><legend>Placement</legend>
+        <label><input type="radio" name="equation-placement" value="inline">Inline</label>
+        <label><input type="radio" name="equation-placement" value="display">Display</label>
+      </fieldset>
+      <label>LaTeX<textarea id="equationSource" rows="4" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+      <div id="equationPreview" class="equation-preview" aria-label="Equation preview"></div>
+      <p id="equationError" role="status" class="equation-error-message" hidden></p>
+      <div class="dialog-actions"><button type="button" id="removeEquation" class="quiet-button" hidden>Remove</button><button type="button" id="cancelEquation" class="quiet-button">Cancel</button><button type="submit" id="saveEquation">Insert</button></div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <script type="module" src="editor.js?v=20261226-2"></script>
+  <script type="module" src="editor.js?v=20261228-1"></script>
 </body>
 </html>
