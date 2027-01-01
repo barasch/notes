@@ -2,9 +2,12 @@
   "name": "notes-editor",
   "private": true,
   "type": "module",
-  "scripts": {"test": "node --test test/*.test.mjs"},
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "devDependencies": {
     "fake-indexeddb": "^6.2.4",
-    "jsdom": "^27.4.0"
+    "jsdom": "^27.4.0",
+    "playwright": "1.62.1"
   }
 }

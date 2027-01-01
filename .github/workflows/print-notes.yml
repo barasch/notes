@@ -1,0 +1,106 @@
+name: Print editions
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+# Serialize jobs, but do not interrupt an ongoing edition build. A queued run
+# checks the latest main (not an eventually stale event SHA).
+concurrency:
+  group: notes-print-editions
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      pending: ${{ steps.pending.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pending
+        run: echo "value=$(node tools/print-notes.mjs pending)" >> "$GITHUB_OUTPUT"
+      - id: verify
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git diff --quiet HEAD^ HEAD -- notes-layout.js notes-print.css tools/print-notes.mjs test/print-browser.mjs .github/workflows/print-notes.yml; then
+            echo "value=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=no" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pending.outputs.value == 'yes' || steps.verify.outputs.value == 'yes'
+        run: npx playwright install --with-deps chromium
+      - if: steps.pending.outputs.value == 'yes' || steps.verify.outputs.value == 'yes'
+        run: sudo apt-get install -y fonts-noto-core fonts-noto-cjk poppler-utils
+      - if: steps.verify.outputs.value == 'yes'
+        run: node test/print-browser.mjs
+      - if: steps.pending.outputs.value == 'yes'
+        run: node tools/print-notes.mjs build "$RUNNER_TEMP/print-output"
+      - if: steps.pending.outputs.value == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: note-print-editions
+          path: ${{ runner.temp }}/print-output
+          retention-days: 7
+  publish:
+    needs: generate
+    if: needs.generate.outputs.pending == 'yes' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - if: needs.generate.outputs.pending == 'yes'
+        uses: actions/download-artifact@v4
+        with:
+          name: note-print-editions
+          path: ${{ runner.temp }}/print-output
+      - if: needs.generate.outputs.pending == 'yes'
+        name: Commit only verified current editions
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            git clean -fd -- print-editions
+            result=$(node tools/print-notes.mjs install "$RUNNER_TEMP/print-output")
+            echo "$result"
+            if [ "$(jq '.paths | length' <<< "$result")" -eq 0 ]; then break; fi
+            jq -r '.paths[]' <<< "$result" | while IFS= read -r path; do git add -- "$path"; done
+            git commit -m 'Prepare permanent Note print editions'
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep 2
+          done
+      # A branch commit made with GITHUB_TOKEN doesn't automatically trigger
+      # branch-source Pages. Explicitly request a build of the latest main.
+      - name: Deploy print editions with existing Pages source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/${{ github.repository }}/pages/builds"
+      - if: needs.generate.outputs.pending == 'yes'
+        name: Report any unsuccessful editions
+        run: |
+          jq -e '.failures | length == 0' "$RUNNER_TEMP/print-output/manifest.json" || {
+            jq '.failures' "$RUNNER_TEMP/print-output/manifest.json"
+            exit 1
+          }

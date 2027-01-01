@@ -173,3 +173,38 @@ to overwrite it and keeps the local copy for comparison.
 Run `npm ci && npm test` to exercise local recovery, credential encryption, Note and
 Script editing, deterministic pagination, exports, draft conflict detection, and Note
 publication.
+
+### Permanent print editions (Notes)
+
+Publishing a Note now also requests a permanent, typeset Landscape US Letter
+PDF. The printer icon on its public header opens the PDF for printing or
+download; it is dimmed while the PDF is being prepared. This is asynchronous:
+the HTML and archived source are saved by Writer first, then the **Print
+editions** GitHub Actions workflow composes the PDF from the public article
+(no private drafts or Writer token are used). The workflow commits the
+edition-specific PDF to `print-editions/<public-slug>/<publication-id>.pdf`
+and requests a GitHub Pages rebuild. This can take a few minutes. Unpublishing
+removes the matching PDF, if built, along with the article and index entry.
+A stale in-flight build cannot attach a PDF to a removed or replaced edition.
+Existing PDFs are never regenerated on unrelated site deployments.
+
+The layout uses ET Book, independent main-text and numbered annotation tracks,
+running headers and page numbers, measured paragraph breaks, stanza/line
+breaks for verse, repeated table headers, and fitted figures. Exceptionally
+long annotations continue on following pages under the same number. Full-width
+objects reserve both tracks. A failed or unplaceable edition is reported in
+the Actions run, rather than publishing an incomplete PDF.
+
+Self-contained HTML visualizations are captured in the initial light-theme
+state at print width. External videos/iframes and external images are printed
+as descriptive URLs (the renderer does not fetch external hosts); X quotations
+retain their text and link. A visualization that cannot be captured completely
+also gets a link back to the article. Local uploaded images, text, native
+equations and captions retain their printable form.
+
+Maintenance: the workflow uses the repository's existing branch-source Pages
+configuration, with `contents: write` and `pages: write` restricted to its
+publication job. To retry a pending/failed build, run **Print editions** manually
+from Actions. If the PDF is already committed, a manual run requests Pages
+deployment again without changing it. Local integration test:
+`npx playwright install chromium && node test/print-browser.mjs`.

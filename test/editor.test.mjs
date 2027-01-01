@@ -243,15 +243,17 @@ test('unpublication verifies the exact edition and removes only the managed page
     constructor(){super('test');this.writes=[];this.page={text:renderPublishedPage(note)};}
     async ref(){return {object:{sha:'head'}};}
     async file(path,ref){assert.equal(ref,'head');return path==='public-address.html'?this.page:{text:'<html><body><ul class="notes-list"><li data-note-slug="public-address"><a href="public-address.html">Edition</a></li><li data-note-slug="another">Other note</li></ul></body></html>'};}
-    async request(path,options={}){this.writes.push({path,...options});if(path==='/git/commits/head')return {tree:{sha:'base'}};if(path==='/git/trees')return {sha:'tree'};if(path==='/git/commits')return {sha:'commit'};if(path==='/git/refs/heads/main')return {};throw Error(path);}
+    async request(path,options={}){this.writes.push({path,...options});if(path==='/git/commits/head')return {tree:{sha:'base'}};if(path==='/contents/print-editions/public-address/edition-1.pdf?ref=head')return this.pdfExists===false?null:{type:'file',sha:'pdf'};if(path==='/git/trees')return {sha:'tree'};if(path==='/git/commits')return {sha:'commit'};if(path==='/git/refs/heads/main')return {};throw Error(path);}
   }
   const gh=new Fake();
   await assert.rejects(gh.unpublish({...note,remoteSha:'different-source'}),/different edition/);
   assert.ok(!gh.writes.some(w=>w.method==='POST'||w.method==='PATCH'));
   await gh.unpublish(note);
   const tree=gh.writes.find(w=>w.path==='/git/trees').body.tree;
-  assert.equal(tree.length,2);assert.equal(tree[1].path,'public-address.html');assert.equal(tree[1].sha,null);
+  assert.equal(tree.length,3);assert.equal(tree[1].path,'public-address.html');assert.equal(tree[1].sha,null);
+  assert.deepEqual(tree[2],{path:'print-editions/public-address/edition-1.pdf',mode:'100644',type:'blob',sha:null});
   assert.match(tree[0].content,/Other note/);assert.doesNotMatch(tree[0].content,/public-address/);
+  gh.pdfExists=false;gh.writes=[];await gh.unpublish(note);assert.equal(gh.writes.find(w=>w.path==='/git/trees').body.tree.length,2,'pending print build does not block unpublish');
 });
 
 test('inline styles emitted when clearing nested formatting survive sanitization as semantic tags',()=>{

@@ -4,7 +4,7 @@ import {
   blocksFromEditor, editorBlockHTML, tableHTML, createCredential, unlockCredential, safeURL,
   safeImageURL, seal, recoveryPut, recoveryAll, recoveryDelete, localISODate, smartQuote,
   smartApostrophePrefix, sameDraftContent, normalizeEmbedCode, newVerse, versePassageHTML, renumberVerse, verseFromEditor, publicSlug, archivePath, ownsPublishedPage,
-} from './editor-core.js?v=20261228-1';
+} from './editor-core.js?v=20270101-1';
 import {unwrapEquation,renderMathML,equationMarkup,mathTokens,inUnclosedEquation,equationBeforeCaret} from './equations.js?v=20261228-1';
 import {mountVisualizations} from './visualizations.js?v=20261228-1';
 import {newScript, scriptToFountain} from './script-core.js?v=20261111-1';
@@ -1533,7 +1533,7 @@ async function publish() {
     revision++;await saveLocal();
     await publicGithub.publish(note);published=true;
     await finishArchive(note,note.remoteSha);
-    notice('Published and archived.');
+    notice('Published and archived. The print edition will be prepared automatically.');
   });
   if(!published&&note?.publicationId) {
     try {published=ownsPublishedPage(await publicGithub.file(`${publicSlug(note)}.html`,'main'),note,{edition:true});}catch{/* Status uncertain; the source and recovery remain intact. */}

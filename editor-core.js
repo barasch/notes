@@ -423,6 +423,11 @@ export function tableHTML(object) {
 }
 
 export function publicSlug(note) {return note.publicSlug||note.slug;}
+// Edition-specific names keep old cached PDFs from being mistaken for a republication.
+export function printEditionPath(note) {
+  const slug=publicSlug(note), edition=note.publicationId;
+  return /^[a-z0-9-]{1,90}$/.test(slug||'')&&/^[a-zA-Z0-9-]{1,80}$/.test(edition||'') ? `print-editions/${slug}/${edition}.pdf` : '';
+}
 export function archivePath(slug){return `published/notes/${slug}.json`;}
 export function ownsPublishedPage(file,note,{edition=false}={}) {
   return Boolean(file?.text.includes(`<meta name="notes-editor-id" content="${escapeHTML(note.id)}"/>`) &&
@@ -497,11 +502,14 @@ export function renderPublishedPage(doc) {
   const title = escapeHTML(doc.title.trim());
   const subtitle = doc.subtitle.trim();
   const date = doc.publicationDate || localISODate();
+  const printPath=printEditionPath(doc);
+  const printControl=printPath?`<div class="note-print-control"><a class="note-print-link" data-note-print href="${printPath}" target="_blank" rel="noopener" title="Print or save PDF" aria-label="Print or save PDF"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 17H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6zM18 12h1"/></svg></a><span class="note-print-status" role="status" hidden></span></div>`:'';
+  const printScript=printPath?'\n  <script type="module" src="notes-print-link.js?v=20270101-1"></script>':'';
   const visualizationScript=doc.blocks.some(block=>block.type==='object'&&doc.objects[block.id]?.provider==='html')
     ? '\n  <script type="module" src="visualizations.js?v=20261228-1"></script>' : '';
   const twitterScript=Object.values(doc.objects).some(object=>object.type==='embed'&&object.provider==='x')
     ? '\n  <script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>' : '';
-  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>${doc.publicationId?`\n  <meta name="notes-editor-publication" content="${escapeHTML(doc.publicationId)}"/>\n  <meta name="notes-editor-source" content="${escapeHTML(doc.remoteSha||'')}"/>`: ''}\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css?v=20261228-1"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div></header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}${visualizationScript}\n</body>\n</html>\n`;
+  return `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <meta name="date" content="${escapeHTML(date)}"/>\n  <meta name="notes-editor" content="1"/>\n  <meta name="notes-editor-id" content="${escapeHTML(doc.id)}"/>${doc.publicationId?`\n  <meta name="notes-editor-publication" content="${escapeHTML(doc.publicationId)}"/>\n  <meta name="notes-editor-source" content="${escapeHTML(doc.remoteSha||'')}"/>`: ''}\n  <meta name="description" content="${escapeHTML(subtitle || doc.title)}"/>\n  <title>${title} — Notes</title>\n  <link rel="stylesheet" href="tufte.css?v=20270101-1"/>\n  <link rel="icon" type="image/png" href="favicon.png"/>\n</head>\n<body>\n  <header class="site-header" id="top"><div class="site-identity"><a class="site-mark-link" href="https://barasch.github.io/index/" aria-label="SB home"><img src="favicon.png" alt=""/></a><a class="site-wordmark" href="index.html" aria-label="Notes home"><span>Notes</span></a></div>${printControl}</header>\n  <article>\n    <h1 class="page-title">${title}</h1>\n    ${subtitle ? `<p class="subtitle">${escapeHTML(subtitle)}</p>` : ''}\n    <p class="publication-date"><time datetime="${escapeHTML(date)}">${escapeHTML(formatDate(date))}</time></p>\n    ${sections.join('\n    ')}\n  </article>\n  <footer class="site-footer"><nav class="footer-links" aria-label="Footer"><a href="#top">Top</a><a href="index.html">Notes</a><a href="https://github.com/barasch/notes">Source</a><span>© 2026 SB</span></nav></footer>${twitterScript}${visualizationScript}${printScript}\n</body>\n</html>\n`;
 }
 
 export function localISODate() {
@@ -693,6 +701,11 @@ export class GitHub {
     entry?.remove();
     const tree=[{path:'index.html',mode:'100644',type:'blob',content:'<!DOCTYPE html>\n'+page.documentElement.outerHTML+'\n'}];
     if(current)tree.push({path:`${publicSlug(note)}.html`,mode:'100644',type:'blob',sha:null});
+    const pdf=printEditionPath(note);
+    if(pdf&&current?.text.includes(`data-note-print href="${pdf}"`)) {
+      const existing=await this.request(`/contents/${pdf}?ref=${encodeURIComponent(head)}`,{allow404:true});
+      if(existing?.type==='file')tree.push({path:pdf,mode:'100644',type:'blob',sha:null});
+    }
     const next=await this.request('/git/trees',{method:'POST',body:{base_tree:parent.tree.sha,tree}});
     const commit=await this.request('/git/commits',{method:'POST',body:{message:`Unpublish ${note.title}`,tree:next.sha,parents:[head]}});
     await this.request('/git/refs/heads/main',{method:'PATCH',body:{sha:commit.sha,force:false}});
